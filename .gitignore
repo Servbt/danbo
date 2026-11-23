@@ -13,7 +13,9 @@ bin/
 
 # --- secrets: .env holds DANBO_TOKEN and paths ---
 .env
-.env.*
+.env.local
+.env.*.local
+!.env.example
 
 # --- scratch ---
 /tmp/

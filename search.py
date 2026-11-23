@@ -168,21 +168,29 @@ def search(con, q, sort=None, page=0, limit=None):
 
     t0 = time.time()
     if not expr:
-        # no tag filter: the index alone can serve the order
-        sql = f"SELECT {COLS} FROM posts p WHERE 1=1{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?"
-        rows = con.execute(sql, args + [LIM, off]).fetchall()
-        return rows, (time.time() - t0) * 1000, "index-scan"
+        # No tag filter. Every sort except random maps to a real index, so the
+        # index alone can serve it.
+        #
+        # `random` must NOT come through here: ORDER BY RANDOM() has to assign a
+        # random value to every candidate row before it can take the top N, so
+        # with no filter that means a full scan of 11M rows. It took >120s and
+        # the request timed out. Random is handled below by sampling id bands.
+        if order != "random":
+            sql = f"SELECT {COLS} FROM posts p WHERE 1=1{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?"
+            rows = con.execute(sql, args + [LIM, off]).fetchall()
+            return rows, (time.time() - t0) * 1000, "index-scan"
 
     # Random cannot be walked from an index, and ORDER BY RANDOM() over a full
     # match set cost 22s. Instead: sample a bounded id window (random start,
     # fixed width), match inside it, then shuffle. Fast, and random enough for
     # browsing — it is honest about being a window, not the whole archive.
     if order == "random":
+        # Random cannot be served by any index: the sort has to see candidates
+        # before picking. Sample bounded id bands instead of sorting the table.
+        #
         # The archive is sparse and clustered (50k-id crawl bands leave wide
         # gaps), so a band drawn from the raw id range usually lands on nothing.
-        # Anchor the band on a REAL post id instead, and query the FTS index
-        # directly: the index answers a rowid band in ~1ms whereas joining
-        # FTS -> posts costs 13s.
+        # Anchor each band on a REAL post id.
         lo = con.execute("SELECT min(id) FROM posts").fetchone()[0] or 1
         hi = con.execute("SELECT max(id) FROM posts").fetchone()[0] or 1
         best = []
@@ -192,9 +200,22 @@ def search(con, q, sort=None, page=0, limit=None):
             if not anchor:
                 continue
             start = anchor[0]
-            got = [r[0] for r in con.execute(
-                "SELECT rowid FROM posts_fts WHERE posts_fts MATCH ? AND rowid BETWEEN ? AND ? "
-                "ORDER BY rowid LIMIT 400", (expr, start, start + 60000)).fetchall()]
+            if expr:
+                # Tagged search: the FTS index answers a rowid band in ~1ms
+                # whereas joining FTS -> posts costs ~13s.
+                got = [r[0] for r in con.execute(
+                    "SELECT rowid FROM posts_fts WHERE posts_fts MATCH ? AND rowid BETWEEN ? AND ? "
+                    "ORDER BY rowid LIMIT 400", (expr, start, start + 60000)).fetchall()]
+            else:
+                # No tag filter: read the band straight off the posts table.
+                # id is the primary key, so this is a bounded range scan, not a
+                # full-table sort.
+                # alias as `p` so the shared filter clause (which writes
+                # p.rating / p.score) applies here too
+                got = [r[0] for r in con.execute(
+                    "SELECT p.id FROM posts p WHERE p.id BETWEEN ? AND ?" + extra +
+                    " LIMIT 400",
+                    [start, start + 60000] + args).fetchall()]
             if len(got) > len(best):
                 best = got
             if len(best) >= 240:

@@ -16,6 +16,7 @@ from contextlib import closing
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import search as S
+import pixiv as PIX
 import recommend as R
 import mediacache as MC
 
@@ -354,6 +355,27 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"ok": False, "error": str(e)}))
 
         # ---- search / favourites list ----
+        # Pixiv is a different source with its own tag space, so it gets its own
+        # endpoint rather than being mixed into the booru search results.
+        if u.path == "/api/pixiv":
+            try:
+                query = p.get("q", [""])[0].strip()
+                if not query:
+                    return self._send(200, json.dumps(
+                        {"posts": [], "returned": 0, "total": 0, "page": 0,
+                         "source": "pixiv"}))
+                page = int(p.get("page", ["0"])[0] or 0)
+                mode = p.get("mode", ["all"])[0] or "all"
+                sort = p.get("sort", ["date_desc"])[0] or "date_desc"
+                t0 = time.time()
+                d = PIX.search(query, page=page, mode=mode, sort=sort)
+                d["ms"] = round((time.time() - t0) * 1000, 1)
+                return self._send(200, json.dumps(d))
+            except Exception as e:
+                return self._send(200, json.dumps(
+                    {"posts": [], "returned": 0, "error": str(e),
+                     "source": "pixiv"}))
+
         if u.path in ("/api/search", "/api/favs"):
             try:
                 query = p.get("q", [""])[0]
@@ -658,9 +680,16 @@ class H(BaseHTTPRequestHandler):
         If the CDN says the asset is gone (404/410) and this post is a preserved
         favourite, serve our own copy instead — a deleted post keeps displaying.
         """
-        if not url.startswith("https://cdn.donmai.us/"):
+        # Explicit allowlist, never a wildcard: /img must not become a proxy
+        # for arbitrary hosts. Each entry carries the Referer that host needs.
+        if url.startswith("https://cdn.donmai.us/"):
+            referer = "https://danbooru.donmai.us/"
+        elif url.startswith("https://i.pximg.net/"):
+            # pximg is hotlink-protected: without this Referer it returns 403.
+            referer = "https://www.pixiv.net/"
+        else:
             return self._send(400, b"bad url", "text/plain")
-        headers = {"User-Agent": UA, "Referer": "https://danbooru.donmai.us/"}
+        headers = {"User-Agent": UA, "Referer": referer}
         if rng:
             headers["Range"] = rng
         try:

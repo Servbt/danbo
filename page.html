@@ -203,6 +203,13 @@ border-radius:50%;font-size:18px;cursor:pointer;display:none;z-index:15}
   <div class="empty" id="empty" style="display:none"></div>
 </div>
 
+<div id="pixivpage" style="display:none">
+  <div class="sec">
+    <h2>Pixiv</h2>
+    <div class="sub" id="pxsub">Search Pixiv artworks. Separate source &mdash; its own tags.</div>
+  </div>
+  <div class="grid" id="pxgrid"></div>
+</div>
 <div id="historypage" style="display:none">
   <div class="sec"><h2>Recently viewed</h2>
     <div class="sub" id="histsub"></div></div>
@@ -223,6 +230,7 @@ border-radius:50%;font-size:18px;cursor:pointer;display:none;z-index:15}
  <button id="navsearch"><span class="ic">⌕</span>Search</button>
  <button id="navfav"><span class="ic">♥</span>Favourites</button>
  <button id="navfollow"><span class="ic">★</span>Following</button>
+ <button id="navpixiv"><span class="ic">P</span>Pixiv</button>
  <button id="navhistory"><span class="ic">↺</span>History</button>
 </nav>
 
@@ -751,13 +759,15 @@ function showTab(t,noPush){
  $('navfav').classList.toggle('on',t==='favs');
  $('navfollow').classList.toggle('on',t==='follow');
  $('navhistory').classList.toggle('on',t==='history');
+ $('navpixiv').classList.toggle('on',t==='pixiv');
  $('followpage').style.display=t==='follow'?'block':'none';
  $('historypage').style.display=t==='history'?'block':'none';
- $('home').style.display=(t==='follow'||t==='history')?'none':'block';
- $('hdr').style.display=(t==='follow'||t==='history')?'none':'block';
+ $('pixivpage').style.display=t==='pixiv'?'block':'none';
+ $('home').style.display=(t==='follow'||t==='history'||t==='pixiv')?'none':'block';
+ $('hdr').style.display=(t==='follow'||t==='history'||t==='pixiv')?'none':'block';
  $('exploresec').style.display=(t==='home')?'block':'none';
  $('followsec').style.display=(t==='home'&&follows.length)?'block':'none';
- g.style.display=(t==='follow'||t==='history')?'none':'grid';
+ g.style.display=(t==='follow'||t==='history'||t==='pixiv')?'none':'grid';
  // When restoring history we must NOT re-run: run(true) clears `posts` and
  // wipes the grid the user just came back to. Only rebuild if we have nothing.
  if(t==='home'){viewMode='search';if(!posts.length)run(true,true)}
@@ -765,6 +775,7 @@ function showTab(t,noPush){
  if(t==='favs'){viewMode='favs';favbtn.classList.add('on');run(true)}
  if(t==='follow'){loadFollows()}
  if(t==='history'){loadHistory()}
+ if(t==='pixiv'){pxShow()}
  window.scrollTo({top:0});
  // Back should undo a tab switch
  if(!noPush) navPush();
@@ -774,6 +785,7 @@ $('navsearch').addEventListener('click',()=>showTab('search'));
 $('navfav').addEventListener('click',()=>showTab('favs'));
 $('navfollow').addEventListener('click',()=>showTab('follow'));
 $('navhistory').addEventListener('click',()=>showTab('history'));
+$('navpixiv').addEventListener('click',()=>showTab('pixiv'));
 $('followmore').addEventListener('click',()=>showTab('follow'));
 favbtn.addEventListener('click',()=>{
  viewMode=viewMode==='favs'?'search':'favs';
@@ -998,6 +1010,14 @@ function closeView(noHistory){
  // stop any playing video: it must not keep running behind a closed viewer
  document.querySelectorAll('#vstage video').forEach(v=>{try{v.pause()}catch(e){}});
  view.classList.remove('open');document.body.style.overflow='';
+ if(pxViewOpen){
+  // Closing a Pixiv artwork must not restore the booru grid: that would swap
+  // the visible tab underneath the user. Just reset the viewer for next time.
+  pxViewOpen=false;
+  $('vprev').style.display='';$('vnext').style.display='';
+  $('recsec').style.display='';$('vstage').style.display='';
+  return;
+ }
  // Leaving a recommendation list must put the grid back, or `posts` stays the
  // rec list and grid cards can no longer be found (clicking them does nothing).
  restoreMainGrid();
@@ -1110,6 +1130,101 @@ function setupInfiniteScroll(){
    if((m.top + m.vh) >= (m.full - 900)) maybeLoadMore();
  }, 1200);
 }
+
+
+/* ---------------- Pixiv (separate source) ----------------
+ * Pixiv is not a booru: tags are free strings, results are artworks rather than
+ * posts, and there is no local index to search. So it keeps its own query,
+ * paging and grid instead of sharing the Danbooru state above. Nothing here is
+ * merged into the booru feed — a tag means something different on each side.
+ */
+let pxPosts=[], pxIds=new Set(), pxPage=0, pxAtEnd=false, pxLoading=false, pxQ='';
+let pxViewOpen=false;
+
+function pxCard(p){
+ const a=document.createElement('a');
+ a.className='card';
+ const badge=p.pages>1?`<div class="badge">${p.pages}P</div>`:
+   `<div class="badge">${esc((p.rating||'g').toUpperCase())}</div>`;
+ a.innerHTML=`<img loading="lazy" src="${imgUrl(p.thumb,'','thumb')}" alt="">
+  ${badge}
+  <div class="badge" style="left:auto;right:6px">#${esc(p.src_id)}</div>`;
+ a.onclick=ev=>{ev.preventDefault();openPixiv(p)};
+ return a;
+}
+
+async function pxRun(reset){
+ if(pxLoading)return;
+ if(!pxQ){$('pxgrid').innerHTML='';pxPosts=[];pxIds.clear();pxPage=0;pxAtEnd=false;
+   $('pxsub').textContent='Search Pixiv artworks. Separate source — its own tags.';return}
+ if(reset){pxPage=0;pxAtEnd=false;pxPosts=[];pxIds.clear();$('pxgrid').innerHTML=''}
+ if(pxAtEnd)return;
+ pxLoading=true;
+ try{
+  const d=await api(`/api/pixiv?q=${encodeURIComponent(pxQ)}&page=${pxPage}`);
+  if(!d||d.error){$('pxsub').textContent='error: '+((d&&d.error)||'no response');return}
+  const before=pxPosts.length;
+  (d.posts||[]).forEach(p=>{if(pxIds.has(p.id))return;pxIds.add(p.id);pxPosts.push(p);
+   $('pxgrid').appendChild(pxCard(p))});
+  pxPage++;
+  if(pxPosts.length===before)pxAtEnd=true;
+  const shown=pxPosts.length;
+  $('pxsub').textContent=`${shown} of ~${d.total||0} artworks · Pixiv`;
+ }catch(e){$('pxsub').textContent='error: '+e.message}
+ finally{pxLoading=false}
+}
+
+function pxShow(){
+ // The header belongs to the booru side; Pixiv gets its own small search row.
+ if(!$('pxbar')){
+  const bar=document.createElement('div');
+  bar.id='pxbar';
+  bar.style.cssText='display:flex;gap:8px;padding:8px 14px 4px';
+  bar.innerHTML='<input id="pxq" type="search" enterkeyhint="search" autocomplete="off" spellcheck="false" placeholder="Pixiv tags…" style="flex:1;background:var(--card);border:1px solid #2c313c;color:var(--fg);border-radius:10px;padding:11px 12px;font:inherit">'+
+   '<button class="viewbtn" id="pxgo" aria-label="search"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg></button>';
+  $('pixivpage').insertBefore(bar,$('pixivpage').firstChild);
+  $('pxgo').addEventListener('click',()=>{pxQ=$('pxq').value.trim();pxRun(true)});
+  $('pxq').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();pxQ=$('pxq').value.trim();pxRun(true)}});
+ }
+ if($('pxq').value.trim())pxQ=$('pxq').value.trim();
+ if(!pxPosts.length&&pxQ)pxRun(true);
+}
+
+function openPixiv(p){
+ // The viewer is shared with the booru side, so adapt Pixiv data to the same
+ // slots: image, chips, links, tags. Prev/next and recommendations are booru
+ // concepts (post ids, tag affinity) and are hidden here.
+ curIdx=-1; pxViewOpen=true;
+ if(p.pages>1){$('vstage').style.display='none'}else{$('vstage').style.display=''}
+ $('vimg').src=imgUrl(p.sample||p.thumb,'','sample');
+ $('vimg').style.display='block';
+ $('vprev').style.display='none';$('vnext').style.display='none';
+ $('strip').innerHTML='';$('recsec').style.display='none';
+ $('vchips').innerHTML=
+   `<span class="chip">Pixiv · #${esc(p.src_id)}</span>`+
+   `<span class="chip">${p.w}×${p.h}</span>`+
+   (p.pages>1?`<span class="chip">${p.pages} pages</span>`:'')+
+   `<span class="chip">${esc((p.rating||'g').toUpperCase())}</span>`;
+ $('vlinks').innerHTML=
+   `<div style="padding:4px 0">${esc(p.title||'(untitled)')}</div>`+
+   `<div style="color:#8b9099;font-size:12.5px">${esc(p.author||'')}</div>`+
+   `<div style="padding-top:6px"><a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer nofollow">Open on Pixiv</a></div>`;
+ $('vtags').innerHTML=(p.tags||[]).map(t=>
+   `<span class="tag">${esc(t)}</span>`).join('');
+ $('tagsec').style.display='';
+ $('view').style.display='flex';
+}
+
+// Pixiv infinite scroll: separate counter, same near-bottom test.
+window.addEventListener('scroll',()=>{
+ if(!pxQ||pxAtEnd||pxLoading)return;
+ if($('pixivpage').style.display==='none')return;
+ const se=document.scrollingElement||document.documentElement;
+ const top=window.scrollY!=null?window.scrollY:(se?se.scrollTop:0);
+ const vh=window.innerHeight||0;
+ const full=Math.max(document.body?document.body.scrollHeight:0,se?se.scrollHeight:0);
+ if(vh&&full&&(top+vh)>=(full-900))pxRun(false);
+},{passive:true});
 
 setupInfiniteScroll();
 topBtn.addEventListener('click',()=>scrollTo({top:0,behavior:'smooth'}));

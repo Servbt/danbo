@@ -1,0 +1,719 @@
+#!/usr/bin/env python3
+"""danbo web UI — stdlib only, no external deps.
+
+Feature set rebuilt from the owner's previous UI:
+  * sort by upload date / id / score / favourites, ascending and descending
+  * post viewer: click any image -> large view, prev/next, thumbnail filmstrip,
+    clickable tags that run a search, keyboard + swipe paging
+  * personal favourites in SQLite, shared across phone and desktop
+  * top-scored default (the old build shipped newest, which looked wrong)
+  * images go through /img so the ?k= token actually gates them
+"""
+import hashlib, json, os, re, sqlite3, sys, threading, time, urllib.error, urllib.parse, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from contextlib import closing
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import search as S
+import recommend as R
+import mediacache as MC
+
+DB = os.environ.get("DANBO_DB", os.path.join(HERE, "danbooru.db"))
+TOKEN = os.environ.get("DANBO_TOKEN", "")
+PORT = int(os.environ.get("DANBO_PORT", "8790"))
+UA = "danbo-local-index/1.0"
+
+_local = threading.local()
+
+CATNAME = {0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "meta"}
+
+
+def db():
+    c = getattr(_local, "c", None)
+    if c is None:
+        c = sqlite3.connect(DB, timeout=30, isolation_level=None)
+        try:
+            c.execute("PRAGMA temp_store=MEMORY")
+        except BaseException:
+            c.close()
+            raise
+        _local.c = c
+    return c
+
+
+def close_db():
+    """Release the request's connection before an HTTP keep-alive wait."""
+    c = getattr(_local, "c", None)
+    if c is not None:
+        del _local.c
+        try:
+            if c.in_transaction:
+                c.rollback()
+        finally:
+            c.close()
+
+
+STATS = {"posts": 0, "tags": 0, "size": 0, "favs": 0, "at": 0}
+
+
+def read_stats():
+    with closing(sqlite3.connect(DB, timeout=30)) as c:
+        vals = dict(
+            posts=c.execute("SELECT count(*) FROM posts").fetchone()[0],
+            tags=c.execute("SELECT count(*) FROM tags").fetchone()[0],
+            size=os.path.getsize(DB), at=time.time())
+        try:
+            vals["favs"] = c.execute("SELECT count(*) FROM favorites").fetchone()[0]
+        except Exception:
+            vals["favs"] = 0
+        return vals
+
+
+def refresh_stats():
+    while True:
+        try:
+            STATS.update(read_stats())
+        except Exception:
+            pass
+        time.sleep(120)      # background: never recomputed on the request path
+
+
+def fav_ids(con):
+    try:
+        return {r[0] for r in con.execute("SELECT post_id FROM favorites")}
+    except Exception:
+        return set()
+
+
+def follow_set(con):
+    """Followed identities as 'category:name' strings, for quick membership tests."""
+    try:
+        rows = con.execute("SELECT kind, name FROM follows").fetchall()
+        return {f"{k}:{n}" for k, n in rows}
+    except Exception:
+        return set()
+
+
+def tag_cats(con, tags):
+    """name -> category for a list of tags, as human-readable names."""
+    if not tags:
+        return {}
+    try:
+        rows = con.execute(
+            f"SELECT name, category FROM tags WHERE name IN ({','.join('?' * len(tags))})",
+            tags).fetchall()
+        return {n: CATNAME.get(c, "general") for n, c in rows}
+    except Exception:
+        return {}
+
+
+def source_host(src):
+    """Hostname of a post's source, or '' for text-only sources."""
+    if not src:
+        return ""
+    try:
+        u = urllib.parse.urlparse(src if "://" in src else "http://" + src)
+        return (u.hostname or "").lower()
+    except Exception:
+        return ""
+
+
+# Sources on Danbooru are the ARTIST'S ORIGINAL page, often 15+ years old.
+# Measured on this archive: 82% are plain http, and the top hosts are dead
+# Japanese services (geocities.jp, nifty.com, fc2.com) whose domains have since
+# been re-registered by squatters and now redirect to spam/malware. So a source
+# is never auto-linked: the UI shows the hostname as plain text, and only known
+# image hosts become clickable.
+SAFE_SOURCE_HOSTS = (
+    "pixiv.net", "pximg.net", "twitter.com", "x.com", "deviantart.com",
+    "artstation.com", "tumblr.com", "patreon.com", "fanbox.cc", "nicovideo.jp",
+    "seiga.nicovideo.jp", "yande.re", "safebooru.org", "gelbooru.com",
+    "danbooru.donmai.us", "sakugabooru.com", "booru.org", "medibang.com",
+    "skeb.jp", "misskey.io", "mastodon.social", "bsky.app", "lofter.com",
+    "weibo.com", "bilibili.com", "pinterest.com", "newgrounds.com",
+)
+
+
+def source_safe(src, tags=None):
+    """True only when the host is allowlisted AND Danbooru hasn't flagged it.
+
+    Danbooru tags broken sources explicitly: `bad_id` (453k posts here) and
+    `bad_link` (35k) mean the source is invalid, often because the domain died
+    and was re-registered. Treating those as openable is how a stale 2005 URL
+    turns into a squatting/spam redirect.
+    """
+    if tags:
+        bad = {"bad_id", "bad_link", "bad_source", "bad_twitter_link", "bad_pixiv_link"}
+        if bad.intersection(tags):
+            return False
+    h = source_host(src)
+    return bool(h) and any(h == d or h.endswith("." + d) for d in SAFE_SOURCE_HOSTS)
+
+
+def post_payload(con, r, favs, big=False, follows=None):
+    """One post's full payload, including per-tag categories and all URLs."""
+    ur = S.urls(r[2], r[3], r[5], r[6]) or {}
+    tags = (r[11] or "").split()
+    cats = tag_cats(con, tags)
+    fset = follows if follows is not None else set()
+    return {
+        "id": r[0], "created_at": r[1], "score": r[8], "rating": r[7] or "g",
+        "favs": r[9], "w": r[5], "h": r[6], "size": r[4], "ext": r[3],
+        "source": r[10] or "", "tags": tags,
+        "source_host": source_host(r[10] or ""),
+        "source_safe": source_safe(r[10] or "", tags),
+        "tagcats": [cats.get(t, "general") for t in tags],
+        "thumb": ur.get("thumb720" if big else "thumb360") or ur.get("thumb180") or "",
+        "sample": ur.get("sample") or ur.get("thumb720") or "",
+        "original": ur.get("original") or "",
+        "page": f"https://danbooru.donmai.us/posts/{r[0]}",
+        "fav": r[0] in favs,
+        "follows": sorted(f"{c}:{t}" for t, c in cats.items() if f"{c}:{t}" in fset),
+    }
+
+
+_PAGE_CACHE = {"mtime": 0, "html": ""}
+
+# ---------------------------------------------------------------------------
+# Follow-cover cache
+#
+# A cover is the newest post carrying a tag. Getting it means an FTS match, and
+# for a rare tag that scan can take over a minute (nepopan: 78s measured). It
+# used to run inline in /api/follows, so a single rare follow made every page
+# load crawl. Covers are decorative: keep them in a small table, serve whatever
+# is known immediately, and warm the rest off the request path.
+# ---------------------------------------------------------------------------
+COVER_QUEUE = set()
+COVER_LOCK = threading.Lock()
+COVER_WAKE = threading.Event()
+
+def _cover_table():
+    con = db()
+    if True:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS follow_cover("
+            " name TEXT PRIMARY KEY, thumb TEXT, updated INTEGER)")
+
+def _cover_worker():
+    """Warm missing covers one at a time, never blocking a request."""
+    while True:
+        with COVER_LOCK:
+            name = None
+            if COVER_QUEUE:
+                # Cheapest first: a tag with many local posts matches quickly,
+                # a rare one costs a long FTS scan. Without this the queue
+                # head-of-line blocks on the single slowest follow.
+                best = None
+                try:
+                    con = db()
+                    if True:
+                        for cand in list(COVER_QUEUE):
+                            r = con.execute(
+                                "SELECT COALESCE(local_count,0) FROM tags WHERE name=?",
+                                (cand,)).fetchone()
+                            score = r[0] if r else 0
+                            if best is None or score > best[1]:
+                                best = (cand, score)
+                except Exception:
+                    best = None
+                name = (best[0] if best else COVER_QUEUE.pop())
+                COVER_QUEUE.discard(name)
+        if not name:
+            COVER_WAKE.wait(30)
+            COVER_WAKE.clear()
+            continue
+        try:
+            con = db()
+            if True:
+                row = con.execute(
+                    "SELECT md5, ext, w, h FROM posts p WHERE "
+                    "EXISTS(SELECT 1 FROM posts_fts f WHERE f.rowid=p.id "
+                    "       AND posts_fts MATCH ?) "
+                    "ORDER BY p.id DESC LIMIT 1",
+                    (f'"{name}"',)).fetchone()
+                thumb = ""
+                if row:
+                    thumb = (S.urls(row[0], row[1], row[2], row[3]) or {}).get("thumb360", "")
+                con.execute(
+                    "INSERT INTO follow_cover(name, thumb, updated) VALUES(?,?,?) "
+                    "ON CONFLICT(name) DO UPDATE SET thumb=excluded.thumb, updated=excluded.updated",
+                    (name, thumb, int(time.time())))
+        except Exception as e:
+            print(f"cover worker {name!r} failed: {e}", flush=True)
+
+def start_cover_worker():
+    _cover_table()
+    threading.Thread(target=_cover_worker, name="follow-covers", daemon=True).start()
+
+
+
+def page_html():
+    """Serve page.html, re-reading when its mtime changes so edits go live on reload."""
+    path = os.path.join(HERE, "page.html")
+    try:
+        m = os.path.getmtime(path)
+        if _PAGE_CACHE["mtime"] != m:
+            with open(path, "r", encoding="utf-8") as f:
+                _PAGE_CACHE["html"] = f.read()
+            _PAGE_CACHE["mtime"] = m
+        return _PAGE_CACHE["html"]
+    except Exception as e:
+        return f"<h1>page.html missing</h1><pre>{e}</pre>"
+
+
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def handle_one_request(self):
+        try:
+            return super().handle_one_request()
+        finally:
+            close_db()
+
+    def log_message(self, fmt, *a):
+        if os.environ.get("DANBO_VERBOSE"):
+            sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % a))
+
+    def _send(self, code, body, ctype="application/json", extra=None, cache=None):
+        if isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        if cache:
+            self.send_header("Cache-Control", cache)
+        elif "json" in ctype:
+            self.send_header("Cache-Control", "no-store")
+        elif ctype.startswith("text/html"):
+            self.send_header("Cache-Control", "no-store")   # UI edits go live on reload
+        else:
+            self.send_header("Cache-Control", "max-age=3600")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                # The client hung up mid-transfer — routine on mobile, especially
+                # when a video is paused or the page is closed. Swallowing it keeps
+                # a closed tab from spraying tracebacks; it must never take the
+                # process down.
+                pass
+
+    def _auth(self, p):
+        if not TOKEN:
+            return True
+        return p.get("k", [""])[0] == TOKEN
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        p = urllib.parse.parse_qs(u.query)
+        if u.path == "/healthz":
+            return self._send(200, b"ok", "text/plain")
+        if not self._auth(p):
+            return self._send(401, json.dumps({"error": "unauthorized — append ?k=<token>"}))
+        if u.path == "/":
+            return self._send(200, page_html(), "text/html; charset=utf-8")
+        if u.path == "/api/stats":
+            return self._send(200, json.dumps(STATS))
+
+        # ---- favourites ----
+        if u.path == "/api/fav":
+            try:
+                pid = int(p.get("id", ["0"])[0])
+                on = p.get("on", ["1"])[0] in ("1", "true", "yes")
+                with closing(sqlite3.connect(DB, timeout=20)) as con:
+                    if on:
+                        con.execute("INSERT OR IGNORE INTO favorites(post_id, created_at) VALUES (?,?)",
+                                    (pid, int(time.time())))
+                    else:
+                        con.execute("DELETE FROM favorites WHERE post_id=?", (pid,))
+                    con.commit()
+                    n = con.execute("SELECT count(*) FROM favorites").fetchone()[0]
+                STATS["favs"] = n
+                # Preserving a favourite is the durable copy: grab the best
+                # quality media now so it survives the post being deleted.
+                if on:
+                    try:
+                        r = db().execute(f"SELECT {S.COLS} FROM posts p WHERE p.id=?",
+                                         (pid,)).fetchone()
+                        if r:
+                            payload = post_payload(db(), r, fav_ids(db()), big=True,
+                                                   follows=follow_set(db()))
+                            ur = S.urls(r[2], r[3], r[5], r[6]) or {}
+                            MC.preserve_favorite(pid, payload, ur)
+                    except Exception:
+                        pass
+                return self._send(200, json.dumps({"ok": True, "id": pid, "fav": on, "total": n}))
+            except Exception as e:
+                return self._send(200, json.dumps({"ok": False, "error": str(e)}))
+
+        # ---- search / favourites list ----
+        if u.path in ("/api/search", "/api/favs"):
+            try:
+                query = p.get("q", [""])[0]
+                # An explicit `order:` in the query wins over the dropdown, which
+                # always sends a value. Without this the typed sort was ignored:
+                # `order:new` was parsed but never applied, so results came back
+                # in no order at all.
+                sort = (p.get("sort", [""])[0] or "").lower()
+                page = int(p.get("page", ["0"])[0] or 0)
+                try:
+                    per = max(10, min(int(p.get("n", ["30"])[0] or 30), 100))
+                except ValueError:
+                    per = 30
+                t0 = time.time()
+                con = db()
+                favs = fav_ids(con)
+                # Initialise both before branching: a value assigned only inside
+                # one branch is how the favourites view crashed with
+                # "cannot access local variable 'capped'".
+                total, capped = None, False
+                if u.path == "/api/favs":
+                    rows, total = self._fav_rows(con, query, page, per)
+                    strat = "favorites"
+                    capped = False        # favourites are counted exactly
+                else:
+                    rows, _, strat = S.search(con, query, sort=sort, page=page, limit=per)
+                    if query.strip():
+                        try:
+                            total, capped = S.count(con, query)
+                        except Exception:
+                            total, capped = None, False
+                fs = follow_set(con)
+                # The grid needs a thumbnail, not all 70 tags — sending full
+                # payloads cost 64KB per page. The viewer fetches the full
+                # record when a post is actually opened.
+                light = p.get("light", ["1"])[0] != "0"
+                payload = []
+                for r in rows:
+                    pl = post_payload(con, r, favs, follows=fs)
+                    if light:
+                        pl.pop("tags", None)
+                        pl.pop("tagcats", None)
+                        pl.pop("source", None)
+                        pl.pop("source_host", None)
+                        pl.pop("source_safe", None)
+                        pl.pop("follows", None)
+                    payload.append(pl)
+                return self._send(200, json.dumps({
+                    "posts": payload, "returned": len(payload), "page": page,
+                    "total": total, "capped": capped,
+                    "ms": (time.time() - t0) * 1000, "strategy": strat,
+                    "archive": STATS.get("posts", 0), "stats": STATS}))
+            except Exception as e:
+                return self._send(200, json.dumps({"error": str(e), "posts": [], "returned": 0,
+                                                   "page": 0, "ms": 0, "strategy": "error",
+                                                   "archive": STATS.get("posts", 0)}))
+
+        # ---- single post (post view deep link) ----
+        if u.path == "/api/post":
+            try:
+                pid = int(p.get("id", ["0"])[0])
+                con = db()
+                r = con.execute(f"SELECT {S.COLS} FROM posts p WHERE p.id=?", (pid,)).fetchone()
+                if not r:
+                    return self._send(404, json.dumps({"error": "not found"}))
+                payload = post_payload(con, r, fav_ids(con), big=True,
+                                       follows=follow_set(con))
+                # Viewing is what triggers cache-on-view and the history entry.
+                MC.record_view(pid, payload)
+                return self._send(200, json.dumps(payload))
+            except Exception as e:
+                return self._send(200, json.dumps({"error": str(e)}))
+
+        # ---- viewing history + cache stats ----
+        if u.path == "/api/history":
+            try:
+                h = MC.history(int(p.get("limit", ["100"])[0] or 100))
+                con = db()
+                favs = fav_ids(con)
+                fs = follow_set(con)
+                out = []
+                for item in h:
+                    r = con.execute(f"SELECT {S.COLS} FROM posts p WHERE p.id=?",
+                                    (item["id"],)).fetchone()
+                    if r:
+                        pl = post_payload(con, r, favs, follows=fs)
+                        pl["_history"] = item
+                        out.append(pl)
+                return self._send(200, json.dumps({"posts": out, "history": h}))
+            except Exception as e:
+                return self._send(200, json.dumps({"posts": [], "error": str(e)}))
+
+        if u.path == "/api/cache":
+            st = MC.cache_stats()
+            st["cap"] = MC.CACHE_CAP
+            return self._send(200, json.dumps(st))
+
+        if u.path == "/api/cache/evict":
+            # dry=1 previews what FIFO would drop without touching disk
+            dry = p.get("dry", ["0"])[0] in ("1", "true", "yes")
+            return self._send(200, json.dumps(MC.evict(dry_run=dry)))
+
+        # ---- recommendations: computed only when a post is opened ----
+        if u.path == "/api/recs":
+            try:
+                pid = int(p.get("id", ["0"])[0])
+                con = db()
+                r = con.execute(f"SELECT {S.COLS} FROM posts p WHERE p.id=?", (pid,)).fetchone()
+                if not r:
+                    return self._send(200, json.dumps({"posts": [], "ms": 0}))
+                t0 = time.time()
+                tags = (r[11] or "").split()
+                cats = tag_cats(con, tags)
+                ids = R.recommend(con, pid, tags, cats, n=12)
+                favs = fav_ids(con)
+                fs = follow_set(con)
+                out = []
+                for rid in ids:
+                    rr = con.execute(f"SELECT {S.COLS} FROM posts p WHERE p.id=?", (rid,)).fetchone()
+                    if rr:
+                        out.append(post_payload(con, rr, favs, follows=fs))
+                return self._send(200, json.dumps(
+                    {"posts": out, "ms": (time.time() - t0) * 1000}))
+            except Exception as e:
+                return self._send(200, json.dumps({"posts": [], "error": str(e), "ms": 0}))
+
+        # ---- follows ----
+        if u.path == "/api/follow":
+            try:
+                kind = p.get("kind", ["tag"])[0]
+                name = p.get("name", [""])[0].strip()
+                on = p.get("on", ["1"])[0] in ("1", "true", "yes")
+                if not name:
+                    return self._send(200, json.dumps({"ok": False, "error": "name required"}))
+                with closing(sqlite3.connect(DB, timeout=20)) as con_w:
+                    R.toggle_follow(con_w, kind, name, on)
+                    n = con_w.execute("SELECT count(*) FROM follows").fetchone()[0]
+                return self._send(200, json.dumps({"ok": True, "kind": kind, "name": name,
+                                                   "on": on, "total": n}))
+            except Exception as e:
+                return self._send(200, json.dumps({"ok": False, "error": str(e)}))
+
+        if u.path == "/api/follows":
+            try:
+                con = db()
+                items = R.list_follows(con)
+                # Cover + count per follow. This used to call follow_feed(), which
+                # scans the whole feed per follow — 14.4s for 3 follows, which
+                # blocked startup and left the loading reticle spinning forever.
+                # One cheap indexed lookup is enough for a cover thumbnail.
+                for it in items:
+                    try:
+                        c = con.execute(
+                            "SELECT post_count, local_count FROM tags WHERE name=?",
+                            (it["name"],)).fetchone()
+                        it["count"] = c[0] if c else 0
+                        if not it.get("cover"):
+                            # An FTS scan for a RARE tag can take over a minute
+                            # (nepopan measured 78s), which blocked startup and
+                            # made every refresh crawl. Covers are decorative, so
+                            # they come from a cache and are filled in the
+                            # background — startup never waits on a search.
+                            cached = con.execute(
+                                "SELECT thumb FROM follow_cover WHERE name=?",
+                                (it["name"],)).fetchone()
+                            if cached and cached[0]:
+                                it["cover"] = cached[0]
+                            else:
+                                with COVER_LOCK:
+                                    COVER_QUEUE.add(it["name"])
+                                COVER_WAKE.set()
+                    except Exception:
+                        pass
+                return self._send(200, json.dumps({"follows": items}))
+            except Exception as e:
+                return self._send(200, json.dumps({"follows": [], "error": str(e)}))
+
+        if u.path == "/api/follow-feed":
+            try:
+                kind = p.get("kind", ["tag"])[0]
+                name = p.get("name", [""])[0]
+                con = db()
+                ids, ms = R.follow_feed(con, kind, name, n=24)
+                favs = fav_ids(con)
+                fs = follow_set(con)
+                out = []
+                for rid in ids:
+                    rr = con.execute(f"SELECT {S.COLS} FROM posts p WHERE p.id=?", (rid,)).fetchone()
+                    if rr:
+                        out.append(post_payload(con, rr, favs, follows=fs))
+                return self._send(200, json.dumps(
+                    {"posts": out, "name": name, "kind": kind, "ms": ms}))
+            except Exception as e:
+                return self._send(200, json.dumps({"posts": [], "error": str(e), "ms": 0}))
+
+        if u.path == "/api/suggest":
+            try:
+                rows = S.suggest(db(), p.get("q", [""])[0])
+                return self._send(200, json.dumps([
+                    {"name": r[0], "cat": CATNAME.get(r[1], "general"), "count": r[2]}
+                    for r in rows]))
+            except Exception:
+                return self._send(200, "[]")
+        if u.path == "/img":
+            return self._img(p.get("u", [""])[0], p.get("c", [""])[0],
+                             p.get("id", [""])[0], self.headers.get("Range"))
+        return self._send(404, json.dumps({"error": "not found"}))
+
+    def _fav_rows(self, con, query, page, per):
+        """Favourites, newest-favourited first, optionally narrowed by a tag query."""
+        try:
+            ids = [r[0] for r in con.execute(
+                "SELECT post_id FROM favorites ORDER BY created_at DESC")]
+        except Exception:
+            return [], 0
+        tags, neg, filt = S.parse_query(query)
+        expr = S.fts_expr(tags, neg)
+        matched = []
+        for pid in ids:
+            if expr:
+                ok = con.execute(
+                    "SELECT 1 FROM posts_fts WHERE rowid=? AND posts_fts MATCH ?",
+                    (pid, expr)).fetchone()
+                if not ok:
+                    continue
+            matched.append(pid)
+        total = len(matched)
+        window = matched[page * per:(page + 1) * per]
+        rows = []
+        for pid in window:
+            r = con.execute(f"SELECT {S.COLS} FROM posts p WHERE p.id=?", (pid,)).fetchone()
+            if r:
+                rows.append(r)
+        return rows, total
+
+    def _img(self, url, kind, pid, rng=None):
+        """Serve from the local cache when present, else CDN + cache in background.
+
+        Keeps images working after Danbooru deletes a post: once viewed (or
+        favourited) the bytes are ours. Range passes through for video.
+        """
+        try:
+            post_id = int(pid) if pid else 0
+        except ValueError:
+            post_id = 0
+        kind = kind or "thumb"
+        if post_id:
+            path = MC.local_path(post_id, kind)
+            if not path:
+                # Not cached under this kind. If this post is a preserved
+                # favourite, fall back to the best copy we hold — that is what
+                # keeps a Danbooru-deleted favourite displaying.
+                path = MC.best_for(post_id) if MC.is_preserved(post_id) else None
+            if path:
+                return self._serve_local(post_id, kind, rng)
+            # not cached yet: fetch in the background, serve from CDN this time
+            MC.cache_async(post_id, kind, url)
+        return self._proxy(url, rng, post_id, kind)
+
+    def _serve_local(self, post_id, kind, rng=None, gone=None):
+        """Serve our own copy of an asset, with Range support."""
+        path = MC.local_path(post_id, kind)
+        if not path and MC.is_preserved(post_id):
+            path = MC.best_for(post_id)
+        if not path:
+            return self._send(gone or 404, b"", "text/plain")
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except Exception:
+            return self._send(gone or 404, b"", "text/plain")
+        low = path.lower()
+        ctype = ("video/mp4" if low.endswith(".mp4") else
+                 "video/webm" if low.endswith(".webm") else
+                 "image/jpeg" if low.endswith((".jpg", ".jpeg")) else
+                 "image/png" if low.endswith(".png") else
+                 "image/webp" if low.endswith(".webp") else
+                 "image/gif" if low.endswith(".gif") else
+                 "application/octet-stream")
+        if rng:
+            m = re.match(r"bytes=(\d*)-(\d*)", rng)
+            if m:
+                total = len(data)
+                a = int(m.group(1) or 0)
+                b = int(m.group(2)) if m.group(2) else total - 1
+                b = min(b, total - 1)
+                return self._send(206, data[a:b + 1], ctype, {
+                    "Accept-Ranges": "bytes",
+                    "Content-Range": f"bytes {a}-{b}/{total}",
+                    "X-Danbo-Cache": "hit"}, cache="public, max-age=86400")
+        return self._send(200, data, ctype,
+                          {"Accept-Ranges": "bytes", "X-Danbo-Cache": "hit"},
+                          cache="public, max-age=86400")
+
+    def _proxy(self, url, rng=None, post_id=0, kind="thumb"):
+        """Stream a CDN asset, honouring Range requests.
+
+        Mobile browsers will not play <video> without 206 partial responses, and
+        they abort/seek constantly. Buffering the whole MP4 and returning 200
+        (11 MB for a typical clip) meant video simply never started on a phone.
+
+        If the CDN says the asset is gone (404/410) and this post is a preserved
+        favourite, serve our own copy instead — a deleted post keeps displaying.
+        """
+        if not url.startswith("https://cdn.donmai.us/"):
+            return self._send(400, b"bad url", "text/plain")
+        headers = {"User-Agent": UA, "Referer": "https://danbooru.donmai.us/"}
+        if rng:
+            headers["Range"] = rng
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=45) as r:
+                status = r.status
+                ctype = r.headers.get("Content-Type", "image/jpeg")
+                clen = r.headers.get("Content-Length")
+                crange = r.headers.get("Content-Range")
+                accept = r.headers.get("Accept-Ranges")
+                data = r.read()
+        except urllib.error.HTTPError as e:
+            # Gone upstream: fall back to the preserved favourite copy.
+            if e.code in (403, 404, 410) and post_id:
+                return self._serve_local(post_id, kind, rng, gone=e.code)
+            # 416 = range not satisfiable; pass it through with its own headers
+            extra = {}
+            cr = e.headers.get("Content-Range")
+            if cr:
+                extra["Content-Range"] = cr
+            return self._send(e.code, b"", "text/plain", extra)
+        except Exception:
+            if post_id:
+                return self._serve_local(post_id, kind, rng, gone=502)
+            return self._send(502, b"", "text/plain")
+
+        extra = {"Accept-Ranges": accept or "bytes"}
+        if crange:
+            extra["Content-Range"] = crange
+        cache = "public, max-age=86400" if (ctype or "").startswith(("image/", "video/")) else "max-age=3600"
+        if not clen:
+            extra["Content-Length"] = str(len(data))
+        self._send(status if status in (200, 206) else 200, data, ctype, extra, cache=cache)
+
+
+def main():
+    for f in ("favorites.sql", "follows.sql", "cache.sql"):
+        try:
+            with closing(sqlite3.connect(DB, timeout=30)) as c:
+                with open(os.path.join(HERE, f), encoding="utf-8") as schema:
+                    c.executescript(schema.read())
+        except Exception as e:
+            print(f"{f} init failed:", e, flush=True)
+    threading.Thread(target=refresh_stats, daemon=True).start()
+    try:
+        start_cover_worker()
+    except Exception as e:
+        print("cover worker failed:", e, flush=True)
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
+    srv.daemon_threads = True
+    print(f"danbo on http://127.0.0.1:{PORT}  db={DB}  token={'set' if TOKEN else 'none'}", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

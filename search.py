@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""danbo search layer — query parsing, rank-first execution, URL derivation.
+
+The rank-first strategy is the key optimisation carried over from the earlier
+build: instead of letting SQLite sort every match (17-36s on a common tag), we
+walk the score index in order and test FTS membership per row, stopping at the
+limit. Measured 1579ms -> 3ms on the 1girl tag at 137k posts.
+"""
+import random, re, sqlite3, time
+
+RATINGS = {"g": "g", "s": "s", "q": "q", "e": "e"}
+
+# age:<value> -> seconds. Accepts the short forms the UI sends (7d, 1m, 3m, 1y)
+# and Danbooru's own spellings (7days, 1month, 3months, ..7days).
+_AGE_UNITS = {
+    "h": 3600, "hour": 3600, "hours": 3600,
+    "d": 86400, "day": 86400, "days": 86400,
+    "w": 604800, "week": 604800, "weeks": 604800,
+    "m": 2592000, "month": 2592000, "months": 2592000,   # 30-day month
+    "y": 31536000, "year": 31536000, "years": 31536000,
+}
+
+
+def age_cutoff(spec):
+    """Turn an age spec into a unix-epoch cut-off, or None for 'no limit'."""
+    s = (spec or "").strip().lower().lstrip(".")
+    if not s or s in ("any", "all"):
+        return None
+    m = re.match(r"^(\d+)\s*([a-z]+)$", s)
+    if not m:
+        return None
+    n, unit = int(m.group(1)), m.group(2)
+    secs = _AGE_UNITS.get(unit)
+    if not secs:
+        return None
+    if n <= 0:
+        return None
+    return int(time.time()) - n * secs
+
+
+# ---------------------------------------------------------------- parsing
+def parse_query(q):
+    """Split a query into (required_tags, negated_tags, filters).
+
+    Supported: plain tags, multi-word tags joined by underscore, artist:name /
+    character:name / copyright:name prefixes, -tag negation, rating:g|s|q|e,
+    score:>=100, order:score|new|fav.
+    """
+    tags, neg, filt = [], [], {}
+    for raw in (q or "").split():
+        tok = raw.strip()
+        if not tok:
+            continue
+        if tok.startswith("-") and len(tok) > 1:
+            neg.append(tok[1:].replace(":", "_") if tok[1:].count(":") == 1 and
+                       tok[1:].split(":")[0] in ("artist", "character", "copyright") else tok[1:])
+            continue
+        m = re.match(r"^(rating|score|order|favs|age):(.+)$", tok)
+        if m:
+            k, v = m.group(1), m.group(2)
+            if k == "rating":
+                v = v.lower()
+                if v in RATINGS:
+                    filt["rating"] = v
+                elif v.startswith("!"):
+                    filt["rating_not"] = v[1:]
+            elif k == "score":
+                filt["score"] = v
+            elif k == "age":
+                # age:<N>d|w|m|y — "uploaded within the last N of that unit".
+                # Danbooru spells this age:..7days; we accept both the short
+                # form the UI sends and their word form.
+                filt["age"] = v.lower()
+            elif k == "order":
+                filt["order"] = v.lower()
+            elif k == "favs":
+                filt["favs"] = v
+            continue
+        if ":" in tok and tok.split(":")[0] in ("artist", "character", "copyright"):
+            cat, name = tok.split(":", 1)
+            # category is enforced via the tags table at query time
+            filt.setdefault("cats", []).append((cat, name))
+            tags.append(name)
+            continue
+        tags.append(tok)
+    return tags, neg, filt
+
+
+def fts_expr(tags, neg):
+    """Build a safe FTS5 MATCH expression. Every token is quoted."""
+    def q(t):
+        return '"' + t.replace('"', '""') + '"'
+    if not tags and not neg:
+        return ""
+    parts = [q(t) for t in tags]
+    expr = " AND ".join(parts) if parts else None
+    for n in neg:
+        # FTS5 negation is infix:  <expr> NOT <term>   (never "AND NOT")
+        expr = f"({expr}) NOT {q(n)}" if expr else f"NOT {q(n)}"
+    return expr
+
+
+# ---------------------------------------------------------------- execution
+LIMIT = 30
+
+
+def _score_floor(frac):
+    return f"score >= {int(frac)}"
+
+
+def search(con, q, sort=None, page=0, limit=None):
+    """Return (rows, elapsed_ms, strategy)."""
+    LIM = limit or LIMIT
+    tags, neg, filt = parse_query(q)
+    order = sort or filt.get("order") or "score"
+    expr = fts_expr(tags, neg)
+    where, args = [], []
+    if filt.get("rating"):
+        where.append("p.rating = ?"); args.append(filt["rating"])
+    if filt.get("rating_not"):
+        where.append("p.rating != ?"); args.append(filt["rating_not"])
+    for cat, name in filt.get("cats", []):
+        where.append("EXISTS(SELECT 1 FROM tags t WHERE t.name=? AND t.category=?)")
+        args += [name, {"general": 0, "artist": 1, "copyright": 3, "character": 4, "meta": 5}[cat]]
+    sc = filt.get("score")
+    if sc:
+        if sc.startswith(">="):
+            where.append("p.score >= ?"); args.append(int(sc[2:]))
+        elif sc.startswith("<="):
+            where.append("p.score <= ?"); args.append(int(sc[2:]))
+        elif sc.startswith(">"):
+            where.append("p.score > ?"); args.append(int(sc[1:]))
+        elif sc.startswith("<"):
+            where.append("p.score < ?"); args.append(int(sc[1:]))
+        else:
+            where.append("p.score = ?"); args.append(int(sc))
+    # age:<N>d|w|m|y — an absolute cut-off on created_at, so it can use the
+    # created_at index and stays correct as time passes (no stored "now").
+    age = filt.get("age")
+    if age and age not in ("any", "all", "0", ""):
+        cutoff = age_cutoff(age)
+        if cutoff:
+            where.append("p.created_at >= ?"); args.append(cutoff)
+    extra = (" AND " + " AND ".join(where)) if where else ""
+    off = max(0, int(page)) * LIM
+    # Time-range ordering needs picking by window width, not a blanket rule.
+    # Measured on 3.4M posts, score-ordered rank-first walk:
+    #   1y 14ms · 3m 9ms · 1m 99ms · 1w 688ms · 1d 16526ms
+    # The cost is skipping high-score posts that fall outside the window, so a
+    # narrow window must be driven by created_at instead. Wide windows keep the
+    # requested sort (score/favourites), narrow ones fall back to date order.
+    NARROW = 14 * 86400
+    age_active = bool(filt.get("age")) and filt["age"] not in ("any", "all", "0", "")
+    if age_active and order in ("score", "fav"):
+        cutoff_ts = age_cutoff(filt["age"])
+        if cutoff_ts and (time.time() - cutoff_ts) <= NARROW:
+            order = "date"
+    order_sql = {
+        "score": "p.score DESC, p.id DESC",
+        "new": "p.id DESC",
+        "old": "p.id ASC",
+        "fav": "p.favs DESC, p.id DESC",
+        "date": "p.created_at DESC, p.id DESC",
+        "date_asc": "p.created_at ASC, p.id ASC",
+        "id": "p.id DESC",
+        "random": "RANDOM()",
+    }.get(order, "p.score DESC, p.id DESC")
+
+    t0 = time.time()
+    if not expr:
+        # no tag filter: the index alone can serve the order
+        sql = f"SELECT {COLS} FROM posts p WHERE 1=1{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?"
+        rows = con.execute(sql, args + [LIM, off]).fetchall()
+        return rows, (time.time() - t0) * 1000, "index-scan"
+
+    # Random cannot be walked from an index, and ORDER BY RANDOM() over a full
+    # match set cost 22s. Instead: sample a bounded id window (random start,
+    # fixed width), match inside it, then shuffle. Fast, and random enough for
+    # browsing — it is honest about being a window, not the whole archive.
+    if order == "random":
+        # The archive is sparse and clustered (50k-id crawl bands leave wide
+        # gaps), so a band drawn from the raw id range usually lands on nothing.
+        # Anchor the band on a REAL post id instead, and query the FTS index
+        # directly: the index answers a rowid band in ~1ms whereas joining
+        # FTS -> posts costs 13s.
+        lo = con.execute("SELECT min(id) FROM posts").fetchone()[0] or 1
+        hi = con.execute("SELECT max(id) FROM posts").fetchone()[0] or 1
+        best = []
+        for _ in range(8):
+            anchor = con.execute("SELECT id FROM posts WHERE id >= ? LIMIT 1",
+                                 (random.randint(lo, hi),)).fetchone()
+            if not anchor:
+                continue
+            start = anchor[0]
+            got = [r[0] for r in con.execute(
+                "SELECT rowid FROM posts_fts WHERE posts_fts MATCH ? AND rowid BETWEEN ? AND ? "
+                "ORDER BY rowid LIMIT 400", (expr, start, start + 60000)).fetchall()]
+            if len(got) > len(best):
+                best = got
+            if len(best) >= 240:
+                break
+        if not best:
+            return [], (time.time() - t0) * 1000, "random-empty"
+        random.shuffle(best)
+        picks = best[:LIM]
+        q = (f"SELECT {COLS} FROM posts p WHERE p.id IN ({','.join('?' * len(picks))}){extra}")
+        rows = con.execute(q, picks + args).fetchall()
+        # keep the shuffled order: IN() returns PK order, which would look sorted
+        order_map = {pid: i for i, pid in enumerate(picks)}
+        rows.sort(key=lambda r: order_map.get(r[0], 1 << 30))
+        return rows, (time.time() - t0) * 1000, "random-window"
+
+    # Orders that map to an existing index, so they can be walked rank-first.
+    # `random` is handled above: it must consider a sample, not a sorted walk.
+    if order in INDEXED_ORDERS:
+        # cheap pre-check: an absent tag must not walk an entire index
+        # (measured 4559ms for a nonexistent tag without this guard)
+        if con.execute("SELECT 1 FROM posts_fts WHERE posts_fts MATCH ? LIMIT 1", (expr,)).fetchone() is None:
+            return [], (time.time() - t0) * 1000, "absent"
+
+        # How selective is this expression? More tags = smaller match set, and
+        # the right plan flips with that size:
+        #   huge match set  -> walk the order index, test membership per row
+        #   small match set -> materialise the matches, then sort those
+        # Multi-tag searches (3+ tags) took 4.1-10.3s on the walk path because it
+        # had to scan ~10k high-score posts to find 30 matches.
+        total_matches = con.execute(
+            "SELECT count(*) FROM posts_fts WHERE posts_fts MATCH ?", (expr,)).fetchone()[0]
+
+        if total_matches and total_matches <= 60000:
+            # Small set: pull the rowids (cheap), then join through the PK index
+            # via a temp table. Measured 4125ms -> 207ms for a 5-tag query.
+            ids = [r[0] for r in con.execute(
+                "SELECT rowid FROM posts_fts WHERE posts_fts MATCH ?", (expr,))]
+            # TEMP writes otherwise start an implicit transaction that the main
+            # SELECT can keep open, pinning the WAL on an idle HTTP connection.
+            # A savepoint also preserves a transaction owned by our caller.
+            con.execute("SAVEPOINT danbo_materialise")
+            try:
+                con.execute("CREATE TEMP TABLE IF NOT EXISTS _m (id INTEGER PRIMARY KEY)")
+                con.execute("DELETE FROM _m")
+                con.executemany("INSERT OR IGNORE INTO _m VALUES (?)", [(i,) for i in ids])
+                sql = (f"SELECT {COLS} FROM _m JOIN posts p ON p.id = _m.id "
+                       f"WHERE 1=1{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
+                rows = con.execute(sql, args + [LIM, off]).fetchall()
+            except BaseException:
+                if con.in_transaction:
+                    con.execute("ROLLBACK TO danbo_materialise")
+                raise
+            finally:
+                if con.in_transaction:
+                    con.execute("RELEASE danbo_materialise")
+            return rows, (time.time() - t0) * 1000, "materialise"
+
+        # Large set: walk the order index and test membership per row
+        sql = (f"SELECT {COLS} FROM posts p WHERE "
+               f"EXISTS(SELECT 1 FROM posts_fts f WHERE f.rowid = p.id AND posts_fts MATCH ?)"
+               f"{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
+        rows = con.execute(sql, [expr] + args + [LIM, off]).fetchall()
+        if len(rows) == LIM:
+            return rows, (time.time() - t0) * 1000, "rank-first"
+        # thin result: the index walk ran out; fall back to the sorted join
+        sql2 = (f"SELECT {COLS} FROM posts p JOIN posts_fts f ON f.rowid = p.id "
+                f"WHERE posts_fts MATCH ?{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
+        rows = con.execute(sql2, [expr] + args + [LIM, off]).fetchall()
+        return rows, (time.time() - t0) * 1000, "sort-fallback"
+
+    sql2 = (f"SELECT {COLS} FROM posts p JOIN posts_fts f ON f.rowid = p.id "
+            f"WHERE posts_fts MATCH ?{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
+    rows = con.execute(sql2, [expr] + args + [LIM, off]).fetchall()
+    return rows, (time.time() - t0) * 1000, "sort"
+
+
+# Orders that map to an existing index, so they can be walked rank-first.
+# `random` is deliberately excluded: it must consider every match.
+INDEXED_ORDERS = {"score", "id", "new", "old", "fav", "date", "date_asc"}
+
+
+COLS = ("p.id, p.created_at, p.md5, p.ext, p.size, p.w, p.h, p.rating, p.score, "
+        "p.favs, p.source, p.tags")
+
+
+def count(con, q, cap=20000):
+    """Total matches for a query, honouring filters — bounded so it can't hang.
+
+    A full exact count over 2M+ posts with filters costs 70-190s, which is
+    unusable on a request path. So walk with a cap and report "cap+" style
+    approximate totals above it. `capped` in the return tells the caller.
+    """
+    tags, neg, filt = parse_query(q)
+    expr = fts_expr(tags, neg)
+    if not expr:
+        return None, False
+    where, args = [], []
+    if filt.get("rating"):
+        where.append("p.rating = ?"); args.append(filt["rating"])
+    if filt.get("rating_not"):
+        where.append("p.rating != ?"); args.append(filt["rating_not"])
+    for cat, name in filt.get("cats", []):
+        where.append("EXISTS(SELECT 1 FROM tags t WHERE t.name=? AND t.category=?)")
+        args += [name, {"general": 0, "artist": 1, "copyright": 3,
+                        "character": 4, "meta": 5}[cat]]
+    sc = filt.get("score")
+    if sc:
+        for op, sym in ((">=", ">="), ("<=", "<="), (">", ">"), ("<", "<")):
+            if sc.startswith(op):
+                where.append(f"p.score {sym} ?"); args.append(int(sc[len(op):]))
+                break
+        else:
+            where.append("p.score = ?"); args.append(int(sc))
+    age = filt.get("age")
+    if age and age not in ("any", "all", "0", ""):
+        cutoff = age_cutoff(age)
+        if cutoff:
+            where.append("p.created_at >= ?"); args.append(cutoff)
+    extra = (" AND " + " AND ".join(where)) if where else ""
+
+    # Cheap path first: unfiltered counts come straight off the FTS index.
+    if not where:
+        return con.execute("SELECT count(*) FROM posts_fts WHERE posts_fts MATCH ?",
+                           (expr,)).fetchone()[0], False
+
+    # When a filter is applied, a true total means walking every match — 80s+
+    # on 2.2M posts, which cannot sit on a request path. So filtered searches
+    # report no exact total and the UI shows the loaded count instead. This is
+    # honest: it never shows a wrong number, just declines to show one.
+    return None, False
+
+
+# ---------------------------------------------------------------- URLs
+def urls(md5, ext, w, h):
+    """Derive every CDN URL from md5 + ext — no URL columns stored."""
+    if not md5:
+        return None
+    a, b = md5[0:2], md5[2:4]
+    d = {"original": f"https://cdn.donmai.us/original/{a}/{b}/{md5}.{ext}",
+         "sample": f"https://cdn.donmai.us/sample/{a}/{b}/sample-{md5}.jpg"}
+    for size in (180, 360, 720):
+        e = "webp" if size == 720 else "jpg"
+        d[f"thumb{size}"] = f"https://cdn.donmai.us/{size}x{size}/{a}/{b}/{md5}.{e}"
+    return d
+
+
+def suggest(con, prefix, limit=40):
+    """Autocomplete: exact > prefix > word-boundary substring > mid-string.
+
+    A single ORDER BY rk,count lets 40 small prefix matches crowd out the tag
+    the user actually means (typing 'miku' hid hatsune_miku behind tags named
+    mikuri_*, mikuzu_*). So each tier gets a reserved share of the limit and
+    the results are interleaved by tier.
+    """
+    p = (prefix or "").strip().lower().replace(" ", "_")
+    if not p:
+        return []
+    cat = None
+    if ":" in p:
+        head, rest = p.split(":", 1)
+        cat = {"general": 0, "artist": 1, "copyright": 3, "character": 4, "meta": 5}.get(head)
+        if cat is not None:
+            p = rest
+    esc = p.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    cat_sql = " AND category = ?" if cat is not None else ""
+    cargs = [cat] if cat is not None else []
+
+    def tier(where, args, want):
+        # rank by GLOBAL post_count: a partial local archive would otherwise
+        # sort by how much of Danbooru happens to be indexed so far
+        return con.execute(
+            f"SELECT name, category, post_count FROM tags WHERE ({where}){cat_sql} "
+            f"ORDER BY post_count DESC, name LIMIT ?",
+            args + cargs + [want]).fetchall()
+
+    # reserved shares: exact+prefix 60%, word-start 25%, mid-string 15%
+    q_prefix = max(6, int(limit * 0.6))
+    q_word = max(4, int(limit * 0.25))
+    q_mid = max(6, limit - q_prefix - q_word)
+
+    seen, out = set(), []
+    buckets = [
+        tier("name = ? OR name LIKE ? ESCAPE '\\'", [p, esc + "%"], q_prefix),
+        tier("name LIKE ? ESCAPE '\\'", ["%_" + esc + "%"], q_word),
+        tier("name LIKE ? ESCAPE '\\'", ["%" + esc + "%"], q_mid),
+    ]
+    # interleave so lower tiers always get their reserved slots
+    for bucket in buckets:
+        for row in bucket:
+            if row[0] not in seen:
+                seen.add(row[0])
+                out.append(row)
+    live = [r for r in out if r[2] > 0]
+    return (live or out)[:limit]

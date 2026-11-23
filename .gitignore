@@ -1,0 +1,20 @@
+# --- data: never commit the archive or its sidecars ---
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+media/
+logs/
+__pycache__/
+*.pyc
+
+# --- binaries: cloudflared is downloaded per-machine ---
+bin/
+
+# --- secrets: .env holds DANBO_TOKEN and paths ---
+.env
+.env.*
+
+# --- scratch ---
+/tmp/
+*.log

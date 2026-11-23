@@ -210,6 +210,13 @@ border-radius:50%;font-size:18px;cursor:pointer;display:none;z-index:15}
   </div>
   <div class="grid" id="pxgrid"></div>
 </div>
+<div id="rule34page" style="display:none">
+  <div class="sec">
+    <h2>Rule34</h2>
+    <div class="sub" id="r34sub">Search rule34.xxx. Separate source &mdash; booru tags.</div>
+  </div>
+  <div class="grid" id="r34grid"></div>
+</div>
 <div id="historypage" style="display:none">
   <div class="sec"><h2>Recently viewed</h2>
     <div class="sub" id="histsub"></div></div>
@@ -231,6 +238,7 @@ border-radius:50%;font-size:18px;cursor:pointer;display:none;z-index:15}
  <button id="navfav"><span class="ic">♥</span>Favourites</button>
  <button id="navfollow"><span class="ic">★</span>Following</button>
  <button id="navpixiv"><span class="ic">P</span>Pixiv</button>
+ <button id="navrule34"><span class="ic">R</span>Rule34</button>
  <button id="navhistory"><span class="ic">↺</span>History</button>
 </nav>
 
@@ -760,14 +768,16 @@ function showTab(t,noPush){
  $('navfollow').classList.toggle('on',t==='follow');
  $('navhistory').classList.toggle('on',t==='history');
  $('navpixiv').classList.toggle('on',t==='pixiv');
+ $('navrule34').classList.toggle('on',t==='rule34');
  $('followpage').style.display=t==='follow'?'block':'none';
  $('historypage').style.display=t==='history'?'block':'none';
  $('pixivpage').style.display=t==='pixiv'?'block':'none';
- $('home').style.display=(t==='follow'||t==='history'||t==='pixiv')?'none':'block';
- $('hdr').style.display=(t==='follow'||t==='history'||t==='pixiv')?'none':'block';
+ $('rule34page').style.display=t==='rule34'?'block':'none';
+ $('home').style.display=(t==='follow'||t==='history'||t==='pixiv'||t==='rule34')?'none':'block';
+ $('hdr').style.display=(t==='follow'||t==='history'||t==='pixiv'||t==='rule34')?'none':'block';
  $('exploresec').style.display=(t==='home')?'block':'none';
  $('followsec').style.display=(t==='home'&&follows.length)?'block':'none';
- g.style.display=(t==='follow'||t==='history'||t==='pixiv')?'none':'grid';
+ g.style.display=(t==='follow'||t==='history'||t==='pixiv'||t==='rule34')?'none':'grid';
  // When restoring history we must NOT re-run: run(true) clears `posts` and
  // wipes the grid the user just came back to. Only rebuild if we have nothing.
  if(t==='home'){viewMode='search';if(!posts.length)run(true,true)}
@@ -776,6 +786,7 @@ function showTab(t,noPush){
  if(t==='follow'){loadFollows()}
  if(t==='history'){loadHistory()}
  if(t==='pixiv'){pxShow()}
+ if(t==='rule34'){r34Show()}
  window.scrollTo({top:0});
  // Back should undo a tab switch
  if(!noPush) navPush();
@@ -786,6 +797,7 @@ $('navfav').addEventListener('click',()=>showTab('favs'));
 $('navfollow').addEventListener('click',()=>showTab('follow'));
 $('navhistory').addEventListener('click',()=>showTab('history'));
 $('navpixiv').addEventListener('click',()=>showTab('pixiv'));
+$('navrule34').addEventListener('click',()=>showTab('rule34'));
 $('followmore').addEventListener('click',()=>showTab('follow'));
 favbtn.addEventListener('click',()=>{
  viewMode=viewMode==='favs'?'search':'favs';
@@ -1010,6 +1022,12 @@ function closeView(noHistory){
  // stop any playing video: it must not keep running behind a closed viewer
  document.querySelectorAll('#vstage video').forEach(v=>{try{v.pause()}catch(e){}});
  view.classList.remove('open');document.body.style.overflow='';
+ if(r34ViewOpen){
+  r34ViewOpen=false;
+  $('vprev').style.display='';$('vnext').style.display='';
+  $('recsec').style.display='';$('vstage').style.display='';
+  return;
+ }
  if(pxViewOpen){
   // Closing a Pixiv artwork must not restore the booru grid: that would swap
   // the visible tab underneath the user. Just reset the viewer for next time.
@@ -1224,6 +1242,96 @@ window.addEventListener('scroll',()=>{
  const vh=window.innerHeight||0;
  const full=Math.max(document.body?document.body.scrollHeight:0,se?se.scrollHeight:0);
  if(vh&&full&&(top+vh)>=(full-900))pxRun(false);
+},{passive:true});
+
+
+/* ---------------- Rule34 (separate source) ----------------
+ * Another booru, but its own tab: tags are free strings, results are posts
+ * from a remote site with no local index, and its rating vocabulary differs.
+ * Kept separate from the local Danbooru feed for the same reason as Pixiv.
+ */
+let r34Posts=[], r34Ids=new Set(), r34Page=0, r34AtEnd=false, r34Loading=false, r34Q='';
+let r34ViewOpen=false;
+
+function r34Card(p){
+ const a=document.createElement('a');
+ a.className='card';
+ a.innerHTML=`<img loading="lazy" src="${imgUrl(p.thumb,'','thumb')}" alt="">
+  <div class="badge">${esc((p.rating||'q').toUpperCase())} · #${p.src_id}</div>`;
+ a.onclick=ev=>{ev.preventDefault();openR34(p)};
+ return a;
+}
+
+async function r34Run(reset){
+ if(r34Loading)return;
+ if(!r34Q){$('r34grid').innerHTML='';r34Posts=[];r34Ids.clear();r34Page=0;r34AtEnd=false;
+   $('r34sub').textContent='Search rule34.xxx. Separate source — booru tags.';return}
+ if(reset){r34Page=0;r34AtEnd=false;r34Posts=[];r34Ids.clear();$('r34grid').innerHTML=''}
+ if(r34AtEnd)return;
+ r34Loading=true;
+ try{
+  const d=await api(`/api/rule34?q=${encodeURIComponent(r34Q)}&page=${r34Page}`);
+  if(!d||d.error){$('r34sub').textContent='error: '+((d&&d.error)||'no response');return}
+  const before=r34Posts.length;
+  (d.posts||[]).forEach(p=>{if(r34Ids.has(p.id))return;r34Ids.add(p.id);r34Posts.push(p);
+   $('r34grid').appendChild(r34Card(p))});
+  r34Page++;
+  // Fewer rows than requested means the end; an exact-page dedupe also counts.
+  if(r34Posts.length===before||(d.returned||0)<10)r34AtEnd=true;
+  $('r34sub').textContent=`${r34Posts.length} posts · Rule34`;
+ }catch(e){$('r34sub').textContent='error: '+e.message}
+ finally{r34Loading=false}
+}
+
+function r34Show(){
+ if(!$('r34bar')){
+  const bar=document.createElement('div');
+  bar.id='r34bar';
+  bar.style.cssText='display:flex;gap:8px;padding:8px 14px 4px';
+  bar.innerHTML='<input id="r34q" type="search" enterkeyhint="search" autocomplete="off" spellcheck="false" placeholder="Rule34 tags…" style="flex:1;background:var(--card);border:1px solid #2c313c;color:var(--fg);border-radius:10px;padding:11px 12px;font:inherit">'+
+   '<button class="viewbtn" id="r34go" aria-label="search"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg></button>';
+  $('rule34page').insertBefore(bar,$('rule34page').firstChild);
+  $('r34go').addEventListener('click',()=>{r34Q=$('r34q').value.trim();r34Run(true)});
+  $('r34q').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();r34Q=$('r34q').value.trim();r34Run(true)}});
+ }
+ if($('r34q').value.trim())r34Q=$('r34q').value.trim();
+ if(!r34Posts.length&&r34Q)r34Run(true);
+}
+
+function openR34(p){
+ curIdx=-1; r34ViewOpen=true;
+ const isVideo=(p.ext==='mp4'||p.ext==='webm');
+ if(isVideo){
+  $('vstage').style.display='';
+  $('vimg').style.display='none';
+  $('vstage').innerHTML=`<video controls autoplay muted playsinline style="max-width:100%;max-height:70vh"><source src="${imgUrl(p.original||p.sample,'','original')}"></video>`;
+ }else{
+  $('vstage').innerHTML=`<button class="varrow" id="vprev">‹</button><img id="vimg" alt=""><button class="varrow" id="vnext">›</button>`;
+  $('vstage').style.display='';
+  $('vimg').style.display='block';
+  $('vimg').src=imgUrl(p.sample||p.thumb,'','sample');
+ }
+ $('vprev').style.display='none';$('vnext').style.display='none';
+ $('strip').innerHTML='';$('recsec').style.display='none';
+ $('vchips').innerHTML=`<span class="chip">Rule34 · #${esc(p.src_id)}</span>`+
+  `<span class="chip">${p.w}×${p.h}</span>`+
+  `<span class="chip">${esc((p.rating||'q').toUpperCase())}</span>`;
+ $('vlinks').innerHTML=(p.author?`<div style="color:#8b9099;font-size:12.5px">${esc(p.author)}</div>`:'')+
+  `<div style="padding-top:6px"><a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer nofollow">Open on rule34.xxx</a></div>`;
+ // First tags seed a new local search; the rest just display.
+ $('vtags').innerHTML=(p.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join('');
+ $('tagsec').style.display='';
+ $('view').style.display='flex';
+}
+
+window.addEventListener('scroll',()=>{
+ if(!r34Q||r34AtEnd||r34Loading)return;
+ const pg=$('rule34page'); if(pg.style.display==='none')return;
+ const se=document.scrollingElement||document.documentElement;
+ const top=window.scrollY!=null?window.scrollY:(se?se.scrollTop:0);
+ const vh=window.innerHeight||0;
+ const full=Math.max(document.body?document.body.scrollHeight:0,se?se.scrollHeight:0);
+ if(vh&&full&&(top+vh)>=(full-900))r34Run(false);
 },{passive:true});
 
 setupInfiniteScroll();

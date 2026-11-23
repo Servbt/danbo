@@ -86,8 +86,12 @@ start_app() {
     pid=$(ss -tlnp 2>/dev/null | awk -v p=":$PORT" '$0 ~ p {match($0, /pid=([0-9]+)/, m); print m[1]}')
     [ -n "$pid" ] && kill "$pid" 2>/dev/null && sleep 2
   fi
+  # env -i wipes the environment, so every variable the app reads must be listed
+  # explicitly. Missing RULE34_* here silently disabled the Rule34 tab with a
+  # "not configured" error even though .env had the keys.
   setsid env -i PATH=/usr/bin:/bin HOME="$HOME" DANBO_PORT="$PORT" DANBO_DB="$DB" \
     DANBO_TOKEN="${DANBO_TOKEN:-}" LD_LIBRARY_PATH="$LD_LIBRARY_PATH" \
+    RULE34_API_KEY="${RULE34_API_KEY:-}" RULE34_USER_ID="${RULE34_USER_ID:-}" \
     "$PY" -u "$DIR/app.py" >>"$LOG/app.log" 2>&1 </dev/null &
   for _ in $(seq 1 24); do sleep 1; healthy && { echo "app: up on $PORT"; return 0; }; done
   echo "app: FAILED to start — see $LOG/app.log"; return 1

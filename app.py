@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import search as S
 import pixiv as PIX
+import rule34 as R34
 import recommend as R
 import mediacache as MC
 
@@ -357,6 +358,26 @@ class H(BaseHTTPRequestHandler):
         # ---- search / favourites list ----
         # Pixiv is a different source with its own tag space, so it gets its own
         # endpoint rather than being mixed into the booru search results.
+        if u.path == "/api/rule34":
+            try:
+                query = p.get("q", [""])[0].strip()
+                if not query:
+                    return self._send(200, json.dumps(
+                        {"posts": [], "returned": 0, "total": None,
+                         "page": 0, "source": "rule34"}))
+                page = int(p.get("page", ["0"])[0] or 0)
+                limit = max(10, min(int(p.get("n", ["42"])[0] or 42), 100))
+                t0 = time.time()
+                d = R34.search(query, page=page, limit=limit)
+                d["ms"] = round((time.time() - t0) * 1000, 1)
+                return self._send(200, json.dumps(d))
+            except Exception as e:
+                # Surface the real reason (usually a missing/invalid key) rather
+                # than an empty grid the user would read as "no results".
+                return self._send(200, json.dumps(
+                    {"posts": [], "returned": 0, "error": str(e),
+                     "source": "rule34"}))
+
         if u.path == "/api/pixiv":
             try:
                 query = p.get("q", [""])[0].strip()
@@ -687,6 +708,11 @@ class H(BaseHTTPRequestHandler):
         elif url.startswith("https://i.pximg.net/"):
             # pximg is hotlink-protected: without this Referer it returns 403.
             referer = "https://www.pixiv.net/"
+        elif (url.startswith("https://api-cdn.rule34.xxx/")
+              or url.startswith("https://wimg.rule34.xxx/")
+              or url.startswith("https://us.rule34.xxx/")):
+            # rule34's CDN serves without a Referer.
+            referer = "https://rule34.xxx/"
         else:
             return self._send(400, b"bad url", "text/plain")
         headers = {"User-Agent": UA, "Referer": referer}

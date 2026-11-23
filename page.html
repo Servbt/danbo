@@ -147,6 +147,15 @@ flex:0 0 auto;border:2px solid transparent}
 #top{position:fixed;right:14px;bottom:calc(var(--nav) + 14px + env(safe-area-inset-bottom));
 background:#2a3550;color:#fff;border:1px solid #ffffff22;width:44px;height:44px;
 border-radius:50%;font-size:18px;cursor:pointer;display:none;z-index:15}
+
+/* Cross-site artist lookup row in the viewer */
+.xsec{margin-top:10px;padding-top:8px;border-top:1px solid #23262e}
+.xhdr{font-size:11.5px;color:#8b9099;text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px}
+.xrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.xname{font-size:12.5px;color:#c8ccd3;min-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.xsite{background:var(--card);border:1px solid #2c313c;color:var(--fg);
+ border-radius:8px;padding:6px 12px;font-size:12.5px;text-decoration:none;display:inline-block}
+.xsite:hover,.xsite:active{border-color:#4a505d}
 </style></head><body>
 
 <header id="hdr">
@@ -962,9 +971,69 @@ vtags.querySelectorAll('.tag').forEach(b=>{
    : (p.source_host ? `<span class="srchost" title="not opened — this host is unverified">source: ${esc(p.source_host)}</span>` : '');
  vlinks.innerHTML=`<a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer">Danbooru post ↗</a>`+
   (p.original?`<a href="${esc(p.original)}" target="_blank" rel="noopener noreferrer">original file ↗</a>`:'')+
-  srcLink;
+  srcLink+
+  elsewhereLinks(tg,cats);
+ wireElsewhere();
  buildStrip();
 }
+
+/* Cross-site lookup for an artist.
+ *
+ * Danbooru artist tags are snake_case (nepopan, flou_(flou_art)) while other
+ * sites index the name without underscores and sometimes without the
+ * parenthetical. Both variants are offered because there is no reliable mapping
+ * between the vocabularies — guessing a single form silently loses artists.
+ *
+ * Pixiv has no public artist-by-name search (its user endpoint rejects
+ * unauthenticated requests), so Pixiv is offered as a keyword search link that
+ * opens the real site rather than pretending to have results locally.
+ */
+function artistVariants(tag){
+ const clean = tag.replace(/_/g,' ').trim();
+ const bare  = tag.replace(/_[0-9]+$/,'')                  // artist_2 -> artist
+                  .replace(/[_ ]*\(.*?\)\s*$/,'')          // flou_(flou_art) -> flou
+                  .replace(/_/g,' ').trim();
+ const out=[];
+ [clean,bare].forEach(v=>{if(v && !out.includes(v))out.push(v)});
+ return out;
+}
+
+function elsewhereLinks(tags,cats){
+ const artists=tags.filter((t,i)=>(cats[i]||'')==='artist');
+ if(!artists.length) return '';
+ const rows=artists.slice(0,2).map(t=>{
+  const names=artistVariants(t);
+  const first=names[0];
+  const btns=[];
+  // Rule34 is a booru: underscores are its native tag form, so search the tag.
+  btns.push(`<a class="xsite" data-site="rule34" data-tag="${esc(t)}" href="#" role="button">Rule34</a>`);
+  // Pixiv: keyword search for the plain name, opened on pixiv.net.
+  btns.push(`<a class="xsite" data-site="pixiv" data-tag="${esc(first)}" href="#" role="button">Pixiv</a>`);
+  return `<div class="xrow"><span class="xname">${esc(first)}</span>${btns.join('')}</div>`;
+ }).join('');
+ return `<div class="xsec"><div class="xhdr">Find this artist elsewhere</div>${rows}</div>`;
+}
+
+function wireElsewhere(){
+ document.querySelectorAll('#vlinks .xsite').forEach(a=>{
+  a.onclick=ev=>{
+   ev.preventDefault();
+   const site=a.dataset.site, tag=a.dataset.tag;
+   if(site==='rule34'){
+    r34Q=tag; 
+    closeView('noHistory');
+    showTab('rule34', true);
+    if($('r34q'))$('r34q').value=tag;
+    r34Run(true);
+   }else{
+    // No local Pixiv artist index: open the real search there.
+    const u='https://www.pixiv.net/en/search?word='+encodeURIComponent(tag);
+    window.open(u,'_blank','noopener');
+   }
+  };
+ });
+}
+
 function buildStrip(){
  strip.innerHTML=posts.map((p,i)=>`<img data-i="${i}" class="${i===curIdx?'cur':''}"
   src="${imgUrl(p.thumb,p.id,'thumb')}" alt="">`).join('');

@@ -90,9 +90,16 @@ def lookup(names):
     except Exception:
         pass
 
+    # Anything the rule34 cache does not know falls back to the local Danbooru
+    # dictionary, so repeat views cost no API calls at all.
+    unresolved = [n for n in names if out.get(n, "general") == "general"]
+    fb = danbooru_categories(unresolved) if unresolved else {}
+
     resolved = {}
     for n in names:
         cat = out.get(n, "general")
+        if cat == "general":
+            cat = fb.get(n, "general")
         if cat == "general" and n.lower() in MEDIA_TAGS:
             cat = "meta"
         resolved[n] = cat
@@ -142,6 +149,17 @@ def resolve(names, max_lookups=8, retry_after=600):
                if n and found.get(n, "general") == "general"
                and n not in MEDIA_TAGS
                and (time.time() - _RECENT_MISS.get(n, 0)) > retry_after]
+
+    # DANBO-FALLBACK: fill what the local Danbooru dictionary already knows,
+    # which costs nothing and covers most shared vocabulary.
+    if missing:
+        fb = danbooru_categories(missing)
+        if fb:
+            for n, c in fb.items():
+                if c and c != "general":
+                    found[n] = c
+            _store([(n, c) for n, c in fb.items() if c and c != "general"])
+            missing = [n for n in missing if found.get(n, "general") == "general"]
     # prefer short, unusual tokens: those are the identity tags far more often
     missing.sort(key=lambda n: (len(n), n))
     done = 0
@@ -174,6 +192,61 @@ def resolve(names, max_lookups=8, retry_after=600):
         if found.get(n) == "general" and n.lower() in MEDIA_TAGS:
             found[n] = "meta"
     return found
+
+
+# DANBO-FALLBACK: rule34's API omits identity tags on some posts entirely — a
+# 307-tag post returned a purely alphabetical list with no artist entry, while
+# the site showed one. Its own tag endpoint can fill gaps but only a few per
+# minute. The local Danbooru dictionary has ~1M categorised tags, shares most of
+# the vocabulary, and costs nothing to consult, so it is tried after the rule34
+# cache and before spending an API slot.
+#
+# Danbooru category codes: 0 general, 1 artist, 3 copyright, 4 character, 5 meta.
+DANBO_CATS = {0: "general", 1: "artist", 3: "copyright", 4: "character",
+              5: "meta"}
+
+
+def danbooru_categories(names):
+    """Category per name from the LOCAL Danbooru tag dictionary. No API calls."""
+    if not names:
+        return {}
+    out = {}
+    try:
+        con = sqlite3.connect(db_path(), timeout=20)
+        try:
+            uniq = list(dict.fromkeys(n for n in names if n))
+            for i in range(0, len(uniq), 400):
+                chunk = uniq[i:i + 400]
+                q = ("SELECT name, category FROM tags WHERE name IN ("
+                     + ",".join("?" * len(chunk)) + ")")
+                for name, code in con.execute(q, chunk):
+                    cat = DANBO_CATS.get(code)
+                    if cat:
+                        out[name] = cat
+        finally:
+            con.close()
+    except Exception:
+        return {}
+    return out
+
+
+def _store(pairs):
+    """Persist (name, cat) pairs into the rule34 cache."""
+    if not pairs:
+        return
+    now = int(time.time())
+    try:
+        con = sqlite3.connect(db_path(), timeout=20)
+        try:
+            con.executemany(
+                "INSERT INTO r34_tagcat(name, cat, count, seen) VALUES(?,?,?,?) "
+                "ON CONFLICT(name) DO UPDATE SET cat=excluded.cat, seen=excluded.seen",
+                [(n, c, 0, now) for n, c in pairs])
+            con.commit()
+        finally:
+            con.close()
+    except Exception:
+        pass
 
 
 def _harvest_page(pid, timeout=25):
@@ -235,6 +308,81 @@ def harvest(max_pages=60, delay=1.2, stop_on_empty=True):
     return _STATE
 
 
+def queue_misses(names, limit=400):
+    """Record unresolved tag names for the background worker to resolve."""
+    if not names:
+        return
+    try:
+        ensure_table()
+        con = sqlite3.connect(db_path(), timeout=20)
+        try:
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS r34_tagcat_queue("
+                " name TEXT PRIMARY KEY, queued INTEGER)")
+            now = int(time.time())
+            con.executemany(
+                "INSERT OR IGNORE INTO r34_tagcat_queue(name, queued) VALUES(?,?)",
+                [(n, now) for n in list(dict.fromkeys(names))[:limit] if n])
+            con.commit()
+        finally:
+            con.close()
+    except Exception:
+        pass
+
+
+def drain_queue(max_items=40, delay=0.35, timeout=15):
+    """Resolve queued tags. Called by the background worker."""
+    ensure_table()
+    try:
+        con = sqlite3.connect(db_path(), timeout=20)
+        try:
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS r34_tagcat_queue("
+                " name TEXT PRIMARY KEY, queued INTEGER)")
+            rows = con.execute(
+                "SELECT name FROM r34_tagcat_queue "
+                "WHERE name NOT IN (SELECT name FROM r34_tagcat) "
+                "ORDER BY queued LIMIT ?", (max_items,)).fetchall()
+        finally:
+            con.close()
+    except Exception:
+        return 0
+    done = 0
+    for (name,) in rows:
+        try:
+            cat = _fetch_one(name, timeout=timeout)
+        except Exception:
+            break
+        done += 1
+        if cat is not None:
+            try:
+                con = sqlite3.connect(db_path(), timeout=20)
+                try:
+                    con.execute(
+                        "INSERT INTO r34_tagcat(name, cat, count, seen) VALUES(?,?,?,?) "
+                        "ON CONFLICT(name) DO UPDATE SET cat=excluded.cat, "
+                        "seen=excluded.seen",
+                        (name, cat, 0, int(time.time())))
+                    con.commit()
+                finally:
+                    con.close()
+            except Exception:
+                pass
+        try:
+            con = sqlite3.connect(db_path(), timeout=20)
+            try:
+                con.execute("DELETE FROM r34_tagcat_queue WHERE name=?", (name,))
+                con.commit()
+            finally:
+                con.close()
+        except Exception:
+            pass
+        if done >= max_items:
+            break
+        time.sleep(delay)
+    return done
+
+
 def start_worker(max_pages=60):
     """Kick the harvester off in the background (once per process)."""
     with _LOCK:
@@ -244,6 +392,11 @@ def start_worker(max_pages=60):
 
     def run():
         try:
+            # Queue first: these are the tags a real post is showing right now.
+            for _ in range(40):
+                n = drain_queue(max_items=40)
+                if not n:
+                    break
             harvest(max_pages=max_pages)
         except Exception as e:
             _STATE["last_error"] = str(e)

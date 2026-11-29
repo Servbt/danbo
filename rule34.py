@@ -311,6 +311,16 @@ def search(tags, page=0, limit=42, sort="", timeout=25):
                 cats = TC.resolve(uniq, max_lookups=8)
         except Exception:
             cats = TC.lookup(uniq)
+        # PERSIST-QUEUE: anything still unresolved goes to the background worker
+        # rather than being silently dropped. A tag-rich post becomes fully
+        # grouped shortly after opening, and stays correct on later views.
+        try:
+            unresolved = [t for t in uniq if cats.get(t, "general") == "general"
+                          and t.lower() not in TC.MEDIA_TAGS]
+            if unresolved:
+                TC.queue_misses(unresolved)
+        except Exception:
+            pass
         for x in posts:
             x["tagcats"] = [media_as_meta(t, cats.get(t, "general"))
                             for t in x["tags"]]

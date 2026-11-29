@@ -837,7 +837,25 @@ function showTab(t,noPush){
  g.style.display=(t==='follow'||t==='history'||t==='pixiv'||t==='rule34')?'none':'grid';
  // When restoring history we must NOT re-run: run(true) clears `posts` and
  // wipes the grid the user just came back to. Only rebuild if we have nothing.
- if(t==='home'){viewMode='search';if(!posts.length)run(true,true)}
+ if(t==='home'){
+  /* HOME-DELIBERATE-ONLY: Back navigation lands here too. On a restore the grid
+     must come back exactly as it was — clearing the query would discard the
+     search the user is returning from — so only a deliberate tap resets. */
+  if(restoring){
+   viewMode='search';
+   if(!posts.length) run(true, true);
+  }else{
+   // Home always means the unfiltered feed: clear the query box and filters,
+   // then reload. Tapping Home twice is harmless.
+   viewMode='search';
+   favbtn.classList.remove('on');
+   if(q.value){q.value=''}
+   if(ratingEl)ratingEl.value='';
+   if(ageEl)ageEl.value='';
+   ac.style.display='none';
+   run(true, noPush===true);
+  }
+ }
  if(t==='search'){viewMode='search';}
  if(t==='favs'){viewMode='favs';favbtn.classList.add('on');run(true)}
  if(t==='follow'){loadFollows()}

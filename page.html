@@ -158,8 +158,9 @@ border-radius:50%;font-size:18px;cursor:pointer;display:none;z-index:15}
 .xsite:hover,.xsite:active{border-color:#4a505d}
 
 /* Source switch: shows which world the app is pointed at */
-#srcbtn{font-size:12px;font-weight:600;letter-spacing:.02em;min-width:60px;text-align:center}
-#srcbtn.r34{background:#3a1f24;border-color:#6b2f38;color:#f0b7c0}
+/* source toggle lives in the bottom nav; it tints with the palette */
+#navsrc .ic{font-weight:700}
+#navsrc.r34{color:#aae5a4}
 
 /* video marker on a grid card */
 .vidbadge{position:absolute;left:6px;bottom:6px;background:#000a;color:#fff;
@@ -186,7 +187,7 @@ body[data-src-theme="rule34"]{
   --meta:#9aa4b2;
   --edge:#27392d;
 }
-body[data-src-theme="rule34"] #srcbtn{
+body[data-src-theme="rule34"] #navsrc{
   background:#2f5c37;border-color:#4f8a5b;color:#dff5dc;
 }
 body[data-src-theme="rule34"] input[type=search],
@@ -199,7 +200,6 @@ body[data-src-theme="rule34"] select{border-color:var(--edge)}
   <div class="wrap"><input id="q" type="search" autocomplete="off" spellcheck="false"
    enterkeyhint="search"
    placeholder="tags…  (space = AND, -tag = exclude, rating:s, score:>100)"><div id="ac"></div></div>
-  <button class="viewbtn" id="srcbtn" title="switch source" aria-label="switch source">Danbo</button>
   <span id="spin" title="loading" aria-hidden="true"></span>
   <button class="viewbtn" id="searchbtn" title="search" aria-label="search"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg></button>
   <button class="viewbtn" id="underscorebtn" title="insert _" aria-label="insert underscore">_</button>
@@ -249,22 +249,6 @@ body[data-src-theme="rule34"] select{border-color:var(--edge)}
   <div class="empty" id="empty" style="display:none"></div>
 </div>
 
-<div id="pixivpage" style="display:none">
-  <div class="sec">
-    <h2>Pixiv</h2>
-    <div class="sub" id="pxsub">Search Pixiv artworks. Separate source &mdash; its own tags.</div>
-  </div>
-  <div class="grid" id="pxgrid"></div>
-</div>
-<div id="pixivfeedpage" style="display:none">
-  <div class="sec">
-    <h2>Pixiv artists</h2>
-    <div class="sub" id="pxfsub">Recent works from the artists you follow.</div>
-    <button class="viewbtn" id="pxfrefresh" style="margin:8px 14px 2px;font-size:12.5px">Refresh</button>
-  </div>
-  <div class="grid" id="pxfgrid"></div>
-  <div class="empty" id="pxfempty" style="display:none"></div>
-</div>
 <div id="historypage" style="display:none">
   <div class="sec"><h2>Recently viewed</h2>
     <div class="sub" id="histsub"></div></div>
@@ -285,8 +269,7 @@ body[data-src-theme="rule34"] select{border-color:var(--edge)}
  <button id="navsearch"><span class="ic">⌕</span>Search</button>
  <button id="navfav"><span class="ic">♥</span>Favourites</button>
  <button id="navfollow"><span class="ic">★</span>Following</button>
- <button id="navpixiv"><span class="ic">P</span>Pixiv</button>
- <button id="navpxfeed"><span class="ic">◎</span>Artists</button>
+ <button id="navsrc" title="switch source"><span class="ic" id="navsrcic">D</span>Danbo</button>
  <button id="navhistory"><span class="ic">↺</span>History</button>
 </nav>
 
@@ -836,12 +819,8 @@ function showTab(t,noPush){
  $('navfav').classList.toggle('on',t==='favs');
  $('navfollow').classList.toggle('on',t==='follow');
  $('navhistory').classList.toggle('on',t==='history');
- $('navpixiv').classList.toggle('on',t==='pixiv');
- $('navpxfeed').classList.toggle('on',t==='pxfeed');
  $('followpage').style.display=t==='follow'?'block':'none';
  $('historypage').style.display=t==='history'?'block':'none';
- $('pixivpage').style.display=t==='pixiv'?'block':'none';
- $('pixivfeedpage').style.display=t==='pxfeed'?'block':'none';
  $('home').style.display=(t==='follow'||t==='history'||t==='pixiv'||t==='rule34'||t==='pxfeed')?'none':'block';
  $('hdr').style.display=(t==='follow'||t==='history'||t==='pixiv'||t==='rule34'||t==='pxfeed')?'none':'block';
  $('exploresec').style.display=(t==='home')?'block':'none';
@@ -872,8 +851,6 @@ function showTab(t,noPush){
  if(t==='favs'){viewMode='favs';favbtn.classList.add('on');run(true)}
  if(t==='follow'){loadFollows()}
  if(t==='history'){loadHistory()}
- if(t==='pixiv'){pxShow()}
- if(t==='pxfeed'){pxfLoad()}
  window.scrollTo({top:0});
  // Back should undo a tab switch
  if(!noPush) navPush();
@@ -883,9 +860,6 @@ $('navsearch').addEventListener('click',()=>showTab('search'));
 $('navfav').addEventListener('click',()=>showTab('favs'));
 $('navfollow').addEventListener('click',()=>showTab('follow'));
 $('navhistory').addEventListener('click',()=>showTab('history'));
-$('navpixiv').addEventListener('click',()=>showTab('pixiv'));
-$('navpxfeed').addEventListener('click',()=>showTab('pxfeed'));
-$('pxfrefresh').addEventListener('click',()=>pxfLoad(true));
 $('followmore').addEventListener('click',()=>showTab('follow'));
 favbtn.addEventListener('click',()=>{
  viewMode=viewMode==='favs'?'search':'favs';
@@ -913,8 +887,12 @@ function applyTheme(){
  }
 }
 function applySrc(){
- $('srcbtn').textContent = src==='rule34' ? 'Rule34' : 'Danbo';
- $('srcbtn').classList.toggle('r34', src==='rule34');
+ const _b=$('navsrc');
+ if(_b){
+  _b.lastChild.textContent = src==='rule34' ? 'Rule34' : 'Danbo';
+  const _i=$('navsrcic'); if(_i)_i.textContent = src==='rule34' ? 'R' : 'D';
+  _b.classList.toggle('r34', src==='rule34');
+ }
  // Favourites, follows and history are LOCAL concepts; they would be empty and
  // misleading while pointing at a remote site, so they are hidden rather than
  // shown broken.
@@ -940,7 +918,7 @@ function setSrc(v,quiet){
  applySrc();
  if(!quiet) run(true);
 }
-$('srcbtn').addEventListener('click',async ()=>{
+$('navsrc').addEventListener('click',async ()=>{
  setSrc(src==='rule34'?'danbo':'rule34');
  try{
   const rf=await api('/api/remote-favs');
@@ -1449,6 +1427,7 @@ async function pxRun(reset){
 }
 
 function pxShow(){
+ if(!$('pixivpage')) return;   /* PIXIV-RETIRED */
  // The header belongs to the booru side; Pixiv gets its own small search row.
  if(!$('pxbar')){
   const bar=document.createElement('div');
@@ -1456,7 +1435,8 @@ function pxShow(){
   bar.style.cssText='display:flex;gap:8px;padding:8px 14px 4px';
   bar.innerHTML='<input id="pxq" type="search" enterkeyhint="search" autocomplete="off" spellcheck="false" placeholder="Pixiv tags…" style="flex:1;background:var(--card);border:1px solid #2c313c;color:var(--fg);border-radius:10px;padding:11px 12px;font:inherit">'+
    '<button class="viewbtn" id="pxgo" aria-label="search"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg></button>';
-  $('pixivpage').insertBefore(bar,$('pixivpage').firstChild);
+  const _pp=$('pixivpage'); if(!_pp) return;   // PIXIV-RETIRED
+  _pp.insertBefore(bar,_pp.firstChild);
   $('pxgo').addEventListener('click',()=>{pxQ=$('pxq').value.trim();pxRun(true)});
   $('pxq').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();pxQ=$('pxq').value.trim();pxRun(true)}});
  }
@@ -1492,7 +1472,7 @@ function openPixiv(p){
 // Pixiv infinite scroll: separate counter, same near-bottom test.
 window.addEventListener('scroll',()=>{
  if(!pxQ||pxAtEnd||pxLoading)return;
- if($('pixivpage').style.display==='none')return;
+ const _pg2=$('pixivpage'); if(!_pg2||_pg2.style.display==='none')return;
  const se=document.scrollingElement||document.documentElement;
  const top=window.scrollY!=null?window.scrollY:(se?se.scrollTop:0);
  const vh=window.innerHeight||0;
@@ -1614,6 +1594,7 @@ function pxfCard(p){
 }
 
 async function pxfLoad(force){
+ if(!$('pxfgrid')) return;     /* Artists tab retired */
  if(pxfBusy)return;
  pxfBusy=true;
  const grid=$('pxfgrid'), sub=$('pxfsub'), empty=$('pxfempty');

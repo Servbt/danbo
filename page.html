@@ -266,7 +266,6 @@ body[data-src-theme="rule34"] select{border-color:var(--edge)}
 
 <nav>
  <button id="navhome" class="on"><span class="ic">⌂</span>Home</button>
- <button id="navsearch"><span class="ic">⌕</span>Search</button>
  <button id="navfav"><span class="ic">♥</span>Favourites</button>
  <button id="navfollow"><span class="ic">★</span>Following</button>
  <button id="navsrc" title="switch source"><span class="ic" id="navsrcic">D</span>Danbo</button>
@@ -815,7 +814,7 @@ navReplace();
 /* ---------------- tabs ---------------- */
 function showTab(t,noPush){
  $('navhome').classList.toggle('on',t==='home');
- $('navsearch').classList.toggle('on',t==='search');
+ /* SEARCH-NAV-GONE: no Search button in the nav */
  $('navfav').classList.toggle('on',t==='favs');
  $('navfollow').classList.toggle('on',t==='follow');
  $('navhistory').classList.toggle('on',t==='history');
@@ -856,7 +855,6 @@ function showTab(t,noPush){
  if(!noPush) navPush();
 }
 $('navhome').addEventListener('click',()=>showTab('home'));
-$('navsearch').addEventListener('click',()=>showTab('search'));
 $('navfav').addEventListener('click',()=>showTab('favs'));
 $('navfollow').addEventListener('click',()=>showTab('follow'));
 $('navhistory').addEventListener('click',()=>showTab('history'));

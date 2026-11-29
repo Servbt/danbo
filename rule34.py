@@ -36,7 +36,10 @@ SORTS = {
     "id": "sort:id:desc",
     "old": "sort:id:asc",
     "fav": "sort:score:desc",
-    "random": "",
+    # rule34 random IS supported: sort:random. An empty string here silently
+    # fell through to its default newest-first order, which made Random look
+    # like "newest id".
+    "random": "sort:random",
     "": "",
 }
 

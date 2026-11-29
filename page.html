@@ -1216,6 +1216,40 @@ async function step(d){
 $('vprev').addEventListener('click',()=>step(-1));
 $('vnext').addEventListener('click',()=>step(1));
 $('vclose').addEventListener('click',closeView);
+
+/* Tapping the blank space around the image closes the viewer, same as Escape.
+ *
+ * Only the empty area counts: the overlay itself and the stage background, not
+ * the image, the prev/next arrows, video controls, the scroll area's content or
+ * anything in the info panel. Clicks are matched on the element actually hit,
+ * so a tap that starts on the image and drags out does not close anything.
+ * A small upward-drag guard keeps scroll gestures from registering as taps.
+ */
+(function(){
+ let downAt=null, downOn=null;
+ document.addEventListener('pointerdown',ev=>{
+  if(!view.classList.contains('open'))return;
+  downAt={x:ev.clientX,y:ev.clientY};
+  downOn=ev.target;
+ },{passive:true});
+ document.addEventListener('click',ev=>{
+  if(!view.classList.contains('open'))return;
+  const t=ev.target;
+  // The blank space is the overlay or the stage container itself. Anything
+  // interactive lives deeper and is excluded by the tag checks below.
+  const blank = (t===view) || (t===$('vstage'));
+  if(!blank)return;
+  // ignore a click that was really a scroll/drag
+  if(downAt && downOn){
+   const dx=Math.abs(ev.clientX-downAt.x), dy=Math.abs(ev.clientY-downAt.y);
+   if(dx>10||dy>10){downAt=null;downOn=null;return;}
+  }
+  // and never swallow a click on media or controls inside the stage
+  if(t && (t.tagName==='IMG'||t.tagName==='VIDEO'||t.tagName==='BUTTON'||
+           t.closest&&(t.closest('video,button,a,.strip,.vinfo,#recsec')))) return;
+  closeView();
+ });
+})();
 vfav.addEventListener('click',()=>{const p=posts[curIdx];if(p)toggleFav(p.id,null)});
 document.addEventListener('keydown',e=>{
  if(!view.classList.contains('open'))return;

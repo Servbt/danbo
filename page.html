@@ -1,166 +1,304 @@
 <!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#14161a">
+<meta name="theme-color" content="#f6f4ef">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>danbo</title>
 <style>
-:root{--bg:#14161a;--fg:#e8e8ea;--dim:#8b9099;--card:#1d2027;--acc:#6ea8fe;--amber:#ffd479;
---general:#6ea8fe;--artist:#f0873f;--character:#3fc98a;--copyright:#c084fc;--meta:#9aa4b2;
---nav:56px}
+:root{
+  color-scheme:light;
+  --bg:#f6f4ef; --fg:#24241f; --dim:#615f55; --card:#fffefa;
+  --acc:#b03d29; --amber:#be622c; --edge:#d4d1c7; --soft:#ebe8de;
+  --general:#3a5e80; --artist:#a14325; --character:#286a54; --copyright:#76529a; --meta:#615f55;
+  --frame-width:1440px; --gutter:clamp(16px,4vw,62px); --nav:60px;
+  --sans:Inter,"Segoe UI",Roboto,Arial,sans-serif;
+  --display:"Instrument Serif","Iowan Old Style","Palatino Linotype",Georgia,serif;
+  --mono:"IBM Plex Mono",ui-monospace,Consolas,monospace;
+}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);
-font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
-padding-bottom:calc(var(--nav) + env(safe-area-inset-bottom))}
-header{position:sticky;top:0;background:#14161af2;backdrop-filter:blur(10px);
-padding:10px 12px;border-bottom:1px solid #262a33;z-index:20}
-.bar{display:flex;gap:8px;max-width:1280px;margin:0 auto;align-items:center}
-.wrap{position:relative;flex:1}
-input[type=search]{width:100%;background:var(--card);border:1px solid #2c313c;color:var(--fg);
-padding:11px 14px;border-radius:10px;font-size:16px;outline:none}
-input[type=search]:focus{border-color:var(--acc)}
-.filters{max-width:1280px;margin:8px auto 0;display:flex;gap:6px;flex-wrap:wrap}
-select{background:var(--card);border:1px solid #2c313c;color:var(--fg);padding:7px 9px;
-border-radius:8px;font-size:13px}
-.meta{max-width:1280px;margin:8px auto 0;color:var(--dim);font-size:12.5px;
-display:flex;gap:14px;flex-wrap:wrap}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 var(--sans);
+padding-bottom:calc(var(--nav) + 28px + env(safe-area-inset-bottom))}
+button,select,input{font:inherit}
+button{color:inherit}
+:focus-visible{outline:3px solid var(--acc);outline-offset:3px}
+::selection{color:var(--card);background:var(--acc)}
+#hdr{position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px solid var(--edge)}
+#hdr .bar,#filterpanel{max-width:var(--frame-width,1440px);margin:0 auto;padding-inline:var(--gutter,24px)}
+#hdr .bar{display:flex;align-items:center;gap:12px;padding-block:17px}
+#hdr button,#hdr input,#hdr select{font:inherit}
+#hdr button{cursor:pointer}
+#hdr button:focus-visible,#hdr select:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
+#hdr .brand{display:inline-flex;align-items:center;gap:9px;flex-shrink:0;margin-right:clamp(5px,3.5vw,56px);
+ padding:0;border:0;background:none;color:var(--fg);text-decoration:none}
+#hdr .brand-mark{width:34px;height:34px;display:block;color:var(--acc)}
+#hdr .brand-type{font-family:"Archivo Black","Arial Black",Arial,sans-serif;font-size:34px;
+ font-weight:950;line-height:1;letter-spacing:-2.6px}
+#hdr .wrap{min-width:0;position:relative;flex:1}
+.query-box{display:flex;align-items:center;background:var(--card);border:1px solid var(--edge);
+ border-radius:5px;min-height:44px}
+.query-box:focus-within{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+#hdr #q{flex:1;width:0;min-width:0;height:42px;padding:0 10px 0 0;outline:none;border:0;border-radius:0;
+ background:transparent;color:var(--fg);font-size:15px}
+#q::placeholder{color:var(--dim);opacity:1}
+#hdr .query-tool{height:42px;display:grid;place-items:center;flex-shrink:0;color:var(--dim);
+ background:none;border:0;border-radius:3px;padding:0}
+#hdr #searchbtn{width:42px;color:var(--fg)}
+#hdr #underscorebtn{width:40px;font:700 15px/1 monospace}
+#underscorebtn span{display:grid;place-items:center;width:23px;height:20px;border:1px solid var(--edge);
+ border-radius:3px;line-height:.8;padding-bottom:5px}
+#hdr .query-tool:hover,#hdr .query-tool:focus-visible{color:var(--acc)}
+#hdr .query-tool:focus-visible{outline-offset:-4px}
+#hdr .mast-action,#hdr #noai{display:inline-flex;align-items:center;justify-content:center;gap:8px;
+ border:1px solid var(--edge);border-radius:5px;background:var(--card);color:var(--fg);
+ min-height:44px;padding:0 14px;font-size:14px;font-weight:650;white-space:nowrap}
+#hdr .mast-action svg{width:17px;height:17px;flex:none}
+#hdr .mast-action:hover,#hdr #noai:hover{border-color:var(--fg)}
+#hdr #favbtn{color:var(--bg);background:var(--fg);border-color:var(--fg)}
+#hdr #favbtn.on{background:var(--acc);border-color:var(--acc);color:var(--card)}
+#hdr #favbtn.on svg{fill:currentColor}
+#favn{font-size:11px;font-weight:700;padding:2px 5px;border:1px solid currentColor;border-radius:3px;line-height:1;
+ font-variant-numeric:tabular-nums}
+#hdr #filterbtn[aria-expanded="true"],#hdr #noai[aria-pressed="true"]{background:var(--soft);border-color:var(--acc);color:var(--acc)}
+#hdr #filterbtn[data-active]{color:var(--acc)}
+#filterbtn[data-active]::after{content:'';width:6px;height:6px;border-radius:50%;background:currentColor}
+#filterpanel[hidden]{display:none}
+#filterpanel{padding-bottom:16px}
+.filters{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:flex-end;border-top:1px solid var(--edge);padding-top:14px}
+.filter-field{display:grid;gap:4px;font-size:12px;color:var(--dim);font-weight:600}
+#hdr .filters select{color:var(--fg);border:1px solid var(--edge);background:var(--card);border-radius:4px;
+ min-height:38px;padding:0 8px;font-size:14px;font-weight:500}
+#hdr #noai{min-height:38px}
+#meta{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:9px;color:var(--dim);font-size:12px}
+#meta:empty{display:none}
+@media(max-width:760px){
+ #hdr .bar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px 8px;padding-block:10px 12px}
+ #hdr .brand{margin:0;justify-self:start}
+ #hdr .brand-mark{width:29px;height:29px}
+ #hdr .brand-type{font-size:31px}
+ #hdr .wrap{grid-column:1/-1;grid-row:2}
+ #hdr .mast-action{min-height:38px;padding-inline:10px;font-size:13px;gap:6px}
+ #hdr #q{font-size:16px}
+ #filterpanel{max-height:calc(100dvh - 185px);overflow-y:auto}
+}
+@media(max-width:390px){
+ #hdr .brand{gap:5px}
+ #hdr .brand-mark{width:26px;height:26px}
+ #hdr .brand-type{font-size:29px}
+ #hdr .mast-action{padding-inline:7px}
+ #filterbtn .filter-label{position:absolute;overflow:hidden;clip-path:inset(50%);width:1px;height:1px}
+}
 
-/* ---- pixiv-style sections ---- */
-.sec{max-width:1280px;margin:18px auto 0;padding:0 12px}
-.sec h2{font-size:15px;margin:0 0 2px;display:flex;align-items:center;gap:8px}
-.sec h2 .more{margin-left:auto;font-size:12px;color:var(--acc);cursor:pointer;font-weight:400}
-.sec .sub{color:var(--dim);font-size:12px;margin-bottom:8px}
-.row{display:flex;gap:8px;overflow-x:auto;overflow-y:visible;padding:2px 0 12px;
-scroll-snap-type:x proximity;align-items:flex-start;min-height:0}
-.row::-webkit-scrollbar{height:6px}
-.row{}
-.row::-webkit-scrollbar-thumb{background:#2c313c;border-radius:3px}
-.tile{flex:0 0 auto;width:150px;scroll-snap-align:start;cursor:pointer;position:relative;
-display:flex;flex-direction:column}
-.tile img{width:150px;height:150px;object-fit:cover;border-radius:8px;background:#0d0f12;display:block;flex:0 0 auto}
-.tile .vbadge{position:absolute;top:6px;left:6px;background:#000b;color:#fff;font-size:11px;
-padding:2px 6px;border-radius:5px;pointer-events:none}
-.tile .cap{font-size:11px;color:var(--dim);margin-top:3px;white-space:nowrap;overflow:hidden;
-text-overflow:ellipsis;line-height:1.3;height:15px;flex:0 0 auto}
-@media(max-width:520px){.tile,.tile img{width:124px;height:124px}}
-.followbar{display:flex;gap:8px;overflow-x:auto;padding:6px 0 2px}
-.fchip{flex:0 0 auto;display:flex;align-items:center;gap:6px;background:var(--card);
-border:1px solid #2c313c;border-radius:999px;padding:5px 11px 5px 5px;cursor:pointer;font-size:12.5px}
-.fchip img{width:24px;height:24px;border-radius:50%;object-fit:cover;background:#0d0f12}
+/* Collection pages and horizontal rails */
+.sec,.grid,.empty{width:100%;max-width:var(--frame-width);margin-inline:auto;padding-inline:var(--gutter)}
+.collection-heading{display:flex;align-items:end;justify-content:space-between;gap:24px;
+  padding-top:clamp(23px,3.2vw,48px);padding-bottom:16px}
+.collection-heading h1{margin:0;font:normal clamp(38px,5.1vw,74px)/1.03 var(--display);
+  letter-spacing:-.06em;overflow-wrap:anywhere}
+.collection-heading .sub,.collection-count,.cap,.card-meta{font:11px/1.45 var(--mono);letter-spacing:.015em}
+.collection-heading .sub{margin:0 0 7px;text-transform:uppercase;letter-spacing:.13em;color:var(--acc);font-weight:600}
+.collection-heading .sub:empty,.collection-count:empty{display:none}
+.collection-count{color:var(--dim);margin-bottom:3px;text-align:right;font-variant-numeric:tabular-nums}
+.sec h2{font-size:14px;margin:0;display:flex;align-items:center;gap:8px}
+.sub{color:var(--dim)}
+.row{display:flex;gap:12px;overflow-x:auto;padding:2px 0 12px;scroll-snap-type:x proximity;align-items:flex-start;
+  min-width:0;scrollbar-width:thin}
+.tile{flex:0 0 126px;width:126px;scroll-snap-align:start;cursor:pointer;position:relative;
+  background:none;border:0;padding:0;color:inherit;text-align:left}
+.tile img{display:block;width:100%;height:94px;object-fit:cover;border-radius:4px;background:#31312f}
+.tile .cap{display:block;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile .vbadge,.media-badge{position:absolute;top:7px;left:7px;background:#181816e8;color:white;
+  border-radius:3px;font:600 10px/1.4 var(--sans);letter-spacing:.07em;padding:3px 6px;pointer-events:none}
+.followbar{display:flex;gap:7px;overflow-x:auto;scrollbar-width:thin;padding:3px 2px}
+#followsec .follow-inner{display:flex;align-items:center;gap:14px;padding:9px 0;border-top:1px solid var(--edge)}
+#followsec .followbar{flex:1;min-width:0}
+.more{border:0;padding:7px 0 7px 4px;background:none;color:var(--acc);font-weight:600;cursor:pointer}
+.fchip{flex:0 0 auto;display:inline-flex;align-items:center;gap:7px;background:var(--card);color:var(--fg);
+  border:1px solid var(--edge);border-radius:4px;padding:4px 9px;cursor:pointer;font-size:12px}
+.fchip:hover{border-color:var(--acc)}
+.fchip img{width:23px;height:23px;border-radius:2px;object-fit:cover}
 .fchip .k{color:var(--dim);font-size:11px}
+#fplist{display:flex;flex-wrap:wrap;overflow:visible}
+#fplist:not(:empty){padding-top:16px;border-top:1px solid var(--edge)}
 
-/* ---- grid ---- */
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;
-max-width:1280px;margin:14px auto;padding:0 12px}
-@media(max-width:520px){.grid{grid-template-columns:repeat(2,1fr);gap:6px;padding:0 6px}}
-.card{background:var(--card);border-radius:10px;overflow:hidden;position:relative;display:block}
-.card img{width:100%;height:230px;object-fit:cover;display:block;background:#0d0f12;cursor:pointer}
-@media(max-width:520px){.card img{height:170px}}
-.badge{position:absolute;bottom:6px;left:6px;background:#000a;color:#fff;font-size:11px;
-padding:2px 6px;border-radius:5px;pointer-events:none}
-.sc{position:absolute;top:6px;left:6px;background:#000a;color:var(--amber);font-size:11px;
-padding:2px 6px;border-radius:5px;pointer-events:none}
-.heart{position:absolute;top:4px;right:4px;background:#000a;border:0;color:#fff;
-font-size:17px;width:36px;height:36px;border-radius:50%;cursor:pointer;line-height:1}
-.heart.on{color:#ff5f7e}
-#ac{position:absolute;left:0;right:0;top:100%;background:var(--card);border:1px solid #2c313c;
-border-radius:10px;margin-top:4px;max-height:330px;overflow:auto;z-index:30;display:none}
-#ac div{padding:9px 12px;cursor:pointer;display:flex;justify-content:space-between;gap:10px}
-#ac div:hover,#ac div.sel{background:#2a2f3a}
-#ac small{color:var(--dim)}
-.empty{max-width:1280px;margin:60px auto;text-align:center;color:var(--dim);padding:0 20px}
+/* A justified contact sheet keeps portrait and landscape work in reading order. */
+.grid{--tile-base:clamp(155px,15vw,215px);display:flex;flex-wrap:wrap;align-items:start;
+  gap:20px 12px;margin-top:4px}
+.grid::after{content:"";flex:10000 0 0}
+.card{--ratio:1;position:relative;min-width:0;flex:var(--ratio) 1 calc(var(--tile-base) * var(--ratio))}
+.card-open{display:block;width:100%;border:0;background:none;padding:0;text-align:left;cursor:pointer}
+.card-media{position:relative;display:block;overflow:hidden;aspect-ratio:var(--ratio);border-radius:4px;background:var(--soft)}
+.card-media img{display:block;width:100%;height:100%;object-fit:cover;transition:transform .25s ease}
+@media(hover:hover){.card-open:hover img{transform:scale(1.025)}.card-open:hover .card-title{color:var(--acc)}}
+.card-caption{display:block;padding:7px 38px 0 0}
+.card-title,.card-meta{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card-title{color:var(--fg);font-size:13px;font-weight:650;line-height:1.5}
+.card-meta{color:var(--dim);font-size:10.5px}
+.heart{position:absolute;bottom:-1px;right:0;display:grid;place-items:center;height:39px;width:36px;
+  background:none;border:0;border-radius:4px;color:var(--dim);cursor:pointer}
+.heart svg{width:18px;height:18px}
+.heart:hover,.heart.on{color:var(--acc);background:var(--soft)}
+.heart.on svg{fill:currentColor}
+@media(max-width:620px){
+  .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px 9px}
+  .grid::after{display:none}.card-media{aspect-ratio:1}
+  .collection-heading{gap:12px;padding-bottom:14px}.collection-count{max-width:40%}
+  .card-caption{padding-right:31px}.heart{width:32px}
+  #followsec .follow-inner{gap:8px}#followsec h2,.more{font-size:12px}
+}
+@media(prefers-reduced-motion:reduce){.card-media img{transition:none}}
+#ac{position:absolute;left:0;right:0;top:calc(100% + 5px);background:var(--card);border:1px solid var(--edge);
+ border-radius:5px;box-shadow:0 8px 23px #0002;max-height:min(330px,45vh);overflow:auto;z-index:30;display:none}
+#ac [role=option]{padding:10px 12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:10px;
+ font-size:14px;overflow-wrap:anywhere}
+#ac [role=option]:hover,#ac [role=option].sel{background:var(--soft);box-shadow:inset 3px 0 0 var(--acc)}
+#ac small{color:var(--dim);white-space:nowrap}
+.empty{margin:32px auto;color:var(--dim);font-size:15px}
 
 /* ---- bottom nav ---- */
-nav{position:fixed;left:0;right:0;bottom:0;height:calc(var(--nav) + env(safe-area-inset-bottom));
-padding-bottom:env(safe-area-inset-bottom);background:#14161af7;backdrop-filter:blur(12px);
-border-top:1px solid #262a33;display:flex;z-index:30}
-nav button{flex:1;background:none;border:0;color:var(--dim);font-size:11px;cursor:pointer;
-display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:6px}
-nav button .ic{font-size:18px;line-height:1}
-nav button.on{color:var(--acc)}
-nav button .cnt{font-size:10px;color:var(--dim)}
+nav{position:fixed;inset:auto 0 0;height:calc(var(--nav) + env(safe-area-inset-bottom));
+  padding:0 max(8px,calc((100vw - 920px)/2)) env(safe-area-inset-bottom);
+  background:var(--card);border-top:1px solid var(--edge);display:flex;z-index:30}
+nav button{flex:1;position:relative;background:none;border:0;color:var(--dim);font-size:11px;cursor:pointer;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:4px 0}
+nav button .ic{display:grid;place-items:center;height:20px;font:700 15px/1 var(--mono)}
+nav button svg{width:19px;height:19px}
+nav button.on{color:var(--acc);font-weight:650}
+nav button.on::before{content:"";position:absolute;top:0;width:28px;height:2px;background:currentColor}
+nav button #navsrcic{width:21px;border:1px solid currentColor;border-radius:4px;font-size:12px}
 
-/* ---- post viewer ---- */
-#view{position:fixed;inset:0;background:#0b0d10f2;z-index:100;display:none;flex-direction:column}
+/* Media viewer */
+#view{
+ --v-bg:#1c1b1b;--v-surface:#242222;--v-mat:#131313;--v-line:#403d3d;
+ --v-ink:#f4f0e9;--v-muted:#b7b0ad;--v-accent:#ff9279;
+ position:fixed;inset:0;z-index:100;display:none;flex-direction:column;background:var(--v-bg);
+ color:var(--v-ink);color-scheme:dark
+}
 #view.open{display:flex}
-.vbar{display:flex;align-items:center;gap:10px;padding:10px 12px;
-padding-top:calc(10px + env(safe-area-inset-top))}
-.vbar .sp{flex:1}
-.vclose,.vfav{background:#0006;border:1px solid #ffffff22;color:#fff;font-size:16px;
-padding:8px 13px;border-radius:9px;cursor:pointer}
-.vfav.on{color:#ff5f7e;border-color:#ff5f7e66}
-/* The stage must size to the media, not flex-collapse. As a flex child of the
-   scroll column with min-height:0 it collapsed to 0x0, so images loaded but were
-   invisible — that was the "images don't display on mobile" bug. */
-.vstage{display:flex;align-items:center;justify-content:center;position:relative;
-flex:0 0 auto;min-height:38vh;padding:0 6px}
-.vstage img{max-width:100%;max-height:56vh;object-fit:contain;border-radius:6px}
-.vstage video{max-width:100%;max-height:56vh;object-fit:contain;border-radius:6px;background:#000}
-.varrow{position:absolute;top:50%;transform:translateY(-50%);background:#0008;
-border:1px solid #ffffff22;color:#fff;font-size:24px;width:46px;height:46px;
-border-radius:50%;cursor:pointer;display:flex;align-items:center;justify-content:center}
-.varrow:hover{background:#000c}
+#view [hidden]{display:none!important}
+#view[data-media-source="rule34"]{--v-accent:#b1dca8}
+#view button{font-family:inherit}
+#view :focus-visible{outline:2px solid var(--v-accent);outline-offset:3px}
+.vbar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex:none;
+ padding:calc(12px + env(safe-area-inset-top)) max(20px,4vw) 12px;
+ background:var(--v-bg);border-bottom:1px solid var(--v-line)}
+.vbar-actions{display:flex;align-items:center;gap:20px}
+#vpos{font:500 .75rem/1.3 ui-monospace,monospace;color:var(--v-muted);font-variant-numeric:tabular-nums}
+.vclose,.vfav,.varrow{display:inline-flex;align-items:center;justify-content:center;gap:8px;
+ border:1px solid var(--v-line);border-radius:9px;background:transparent;color:var(--v-ink);cursor:pointer}
+.vclose,.vfav{min-height:40px;padding:8px 14px;font-size:.85rem;font-weight:650}
+.vclose{border-color:transparent;padding-left:0}
+.vfav{border-radius:24px}
+.vfav.on{background:var(--v-accent);color:#211a16;border-color:var(--v-accent)}
+.vfav.on svg{fill:currentColor}
+.vbar button:hover,.varrow:hover{background:#383433}
+.vfav.on:hover{background:var(--v-accent)}
+#view .vicon{display:block;width:18px;height:18px;flex:none;fill:none;stroke:currentColor;
+ stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.scrollarea{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.vlayout{display:grid;grid-template-columns:minmax(0,1fr) minmax(285px,340px);gap:clamp(18px,2.6vw,44px);
+ max-width:1700px;margin:auto;padding:clamp(18px,3vw,48px) max(20px,4vw) max(40px,env(safe-area-inset-bottom));align-items:start}
+.vmedia,.vinfo,#recsec{min-width:0}
+.vstage{position:relative;display:flex;align-items:center;justify-content:center;isolation:isolate;
+ width:100%;height:clamp(310px,64vh,820px);height:clamp(310px,64svh,820px);
+ overflow:hidden;background:var(--v-mat);border:1px solid var(--v-line);border-radius:12px;touch-action:pan-y pinch-zoom}
+.vstage img,.vstage video{display:block;max-width:100%;max-height:100%;object-fit:contain}
+.vstage video{width:100%;height:100%;background:#101010}
+.varrow{position:absolute;z-index:2;top:50%;transform:translateY(-50%);width:44px;height:44px;
+ border-color:#ffffff3d;border-radius:50%;background:#211f1ed9;color:white}
+.varrow:disabled{opacity:.38;cursor:default}
 #vprev{left:8px}#vnext{right:8px}
-.scrollarea{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
-display:flex;flex-direction:column}
-.vinfo{padding:8px 14px 4px;font-size:13px;flex:0 0 auto}
-.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
-.chip{background:#ffffff12;border-radius:7px;padding:3px 8px;font-size:12px;color:#cfd4dc}
-.chip.r-g{background:#3fc98a22;color:#7fe0b0}.chip.r-s{background:#6ea8fe22;color:#9cc7ff}
-.chip.r-q{background:#ffd47922;color:#ffd479}.chip.r-e{background:#ff5f7e22;color:#ff9db0}
-.tags{display:flex;gap:5px;flex-wrap:wrap;margin:8px 0}
-.tag{border-radius:6px;padding:3px 8px;font-size:12.5px;cursor:pointer;border:0;
-background:#ffffff10;color:var(--general)}
-.tag.artist{color:var(--artist)}.tag.character{color:var(--character)}
-.tag.copyright{color:var(--copyright)}.tag.meta{color:var(--meta)}
-.tag:hover{background:#ffffff22}
-.tag.followed{outline:1px solid currentColor;opacity:.95}
-.tag .fu{font-size:10px;margin-left:3px;opacity:.7}
-.vlinks{display:flex;gap:12px;flex-wrap:wrap;font-size:12.5px;margin-top:6px;padding-bottom:6px}
-.vlinks a{color:var(--acc);text-decoration:none}
-.vlinks .srchost{color:var(--dim);cursor:default}
-.strip{display:flex;gap:5px;overflow-x:auto;padding:6px 12px 10px;flex:0 0 auto}
-.strip img{height:56px;width:56px;object-fit:cover;border-radius:5px;cursor:pointer;opacity:.55;
-flex:0 0 auto;border:2px solid transparent}
-.strip img.cur{opacity:1;border-color:var(--amber)}
-#recsec{padding:4px 0 18px}
-#recsec h3{margin:6px 14px 6px;font-size:13px;color:var(--dim);font-weight:500}
+.vnotice{position:absolute;z-index:1;bottom:16px;left:50%;transform:translateX(-50%);
+ margin:0;padding:7px 12px;border-radius:5px;background:#211f1ee8;color:#fff;font-size:.85rem;text-align:center}
+.vnotice:empty{display:none}
+.strip{display:flex;gap:7px;max-width:100%;overflow-x:auto;padding:11px 3px 5px;
+ scrollbar-width:thin;scrollbar-color:var(--v-line) transparent;overscroll-behavior-x:contain}
+.strip:empty{display:none}
+.strip button{flex:none;display:block;width:50px;height:50px;padding:2px;background:none;
+ border:1px solid transparent;border-radius:6px;opacity:.62;cursor:pointer}
+.strip button:hover,.strip button[aria-current="true"]{opacity:1}
+.strip button[aria-current="true"]{border-color:var(--v-accent)}
+.strip img{display:block;width:100%;height:100%;object-fit:cover;border-radius:3px;background:var(--v-mat)}
+.vinfo{grid-column:2;grid-row:1 / 3;padding:3px 0 8px;color:var(--v-ink)}
+.vsource{margin:0 0 10px;color:var(--v-accent);font:600 .72rem/1.35 ui-monospace,monospace;
+ text-transform:uppercase;letter-spacing:.1em}
+#vtitle{margin:0;font-size:clamp(1.7rem,2.45vw,2.8rem);line-height:1.06;letter-spacing:-.047em;
+ color:var(--v-ink);overflow-wrap:anywhere}
+#vbyline{margin:9px 0 0;color:var(--v-muted);font-size:.9rem;overflow-wrap:anywhere}
+#vbyline:empty{display:none}
+.vfacts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 12px;
+ margin:22px 0 0;padding:17px 0;border-block:1px solid var(--v-line)}
+.vfacts:empty{display:none}
+.vfacts div{min-width:0}
+.vfacts dt{font-size:.73rem;color:var(--v-muted);margin:0 0 2px}
+.vfacts dd{margin:0;font-size:.91rem;font-weight:600;color:var(--v-ink);overflow-wrap:anywhere}
+#view h3{color:var(--v-ink);font-size:1rem;letter-spacing:-.02em;margin:0}
+#tagsec{border-top:1px solid var(--v-line);margin-top:18px}
+#tagsec summary{padding:17px 0 10px;cursor:pointer;color:var(--v-ink);font-size:.89rem;font-weight:650}
+.tags{display:flex;gap:5px;flex-wrap:wrap}
+#view .tag{background:var(--v-surface);color:#d4cfd6;border:1px solid var(--v-line);font-size:.77rem;
+ border-radius:6px;padding:4px 8px;cursor:pointer;overflow-wrap:anywhere;max-width:100%}
+#view .tag.artist{color:#ffae90}#view .tag.character{color:#afd2bd}
+#view .tag.copyright{color:#cfb9e1}#view .tag.meta{color:#ccd3d7}
+#view .tag:hover,#view .tag.followed{border-color:currentColor}
+.tag .fu{font-size:.7rem;margin-left:5px;opacity:.75}
+.vlinks{display:flex;flex-wrap:wrap;align-items:center;gap:6px 15px;margin-top:15px}
+.vlinks:empty{display:none}
+.vlinks a{display:inline-flex;align-items:center;min-height:32px;color:var(--v-ink);
+ text-decoration:underline;text-decoration-color:#746d68;text-underline-offset:4px;font-size:.83rem;line-height:1.4}
+.vlinks a:hover{color:var(--v-accent);text-decoration-color:currentColor}
+.vlinks .srchost{color:var(--v-muted);font-size:.8rem;overflow-wrap:anywhere}
+#recsec{grid-column:1;border-top:1px solid var(--v-line);padding-top:17px}
+#recsec .row{margin-top:12px;padding-inline:0}
+#recsec .tile .cap,#recsec .sub{color:var(--v-muted)}
+#recsec .tile img{border-color:var(--v-line)}
+@media(max-width:800px){
+ .vlayout{grid-template-columns:minmax(0,1fr);gap:21px;padding:14px max(14px,4vw) max(36px,env(safe-area-inset-bottom))}
+ .vinfo{grid-column:auto;grid-row:auto;padding:0}
+ .vstage{height:clamp(245px,52vh,580px);height:clamp(245px,52svh,580px)}
+ .vbar{padding:calc(8px + env(safe-area-inset-top)) max(14px,4vw) 8px}
+ .vbar-actions{gap:12px}
+ .vfacts{grid-template-columns:repeat(auto-fit,minmax(80px,1fr));margin-top:15px}
+}
+@media(max-width:500px){
+ .varrow{width:38px;height:44px;border-radius:8px}
+ .vstage{border-radius:8px}.strip button{width:44px;height:44px}
+ .vfav{padding:8px 12px}
+}
 .viewbtn{background:var(--card);border:1px solid #2c313c;color:var(--fg);
  padding:11px 14px;border-radius:10px;font-size:16px;cursor:pointer;line-height:1;
  -webkit-appearance:none;appearance:none;font-family:inherit}
 .viewbtn:hover{border-color:var(--acc)}
 .viewbtn svg{display:block}
 .viewbtn:active{background:#2a3550}
-/* loading reticle — a rotating ring with crosshair ticks */
-#spin{display:none;flex:0 0 auto;width:26px;height:26px;position:relative}
+/* Keep pending feedback inside the search box without moving the controls. */
+#spin{display:none;position:absolute;width:18px;height:18px;left:12px;top:50%;
+ transform:translateY(-50%);pointer-events:none;background:var(--card)}
 #spin.on{display:block}
 #spin:before{content:'';position:absolute;inset:0;border-radius:50%;
- border:2px solid #2c313c;border-top-color:var(--acc);border-right-color:var(--acc);
+ border:2px solid var(--edge);border-top-color:var(--acc);
  animation:spin .7s linear infinite}
-#spin:after{content:'';position:absolute;inset:8px;border-radius:50%;
- border:1px solid #6ea8fe66;animation:spinrev 1.1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes spinrev{to{transform:rotate(-360deg)}}
 @media(prefers-reduced-motion:reduce){
- #spin:before,#spin:after{animation:none;border-top-color:var(--acc)}
+ #spin:before{animation:none;border-top-color:var(--acc)}
 }
-#top{position:fixed;right:14px;bottom:calc(var(--nav) + 14px + env(safe-area-inset-bottom));
-background:#2a3550;color:#fff;border:1px solid #ffffff22;width:44px;height:44px;
+#top{position:fixed;right:var(--gutter);bottom:calc(var(--nav) + 14px + env(safe-area-inset-bottom));
+background:var(--fg);color:var(--card);border:0;width:44px;height:44px;
 border-radius:50%;font-size:18px;cursor:pointer;display:none;z-index:15}
 
-/* Cross-site artist lookup row in the viewer */
-.xsec{margin-top:10px;padding-top:8px;border-top:1px solid #23262e}
-.xhdr{font-size:11.5px;color:#8b9099;text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px}
-.xrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
-.xname{font-size:12.5px;color:#c8ccd3;min-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.xsite{background:var(--card);border:1px solid #2c313c;color:var(--fg);
- border-radius:8px;padding:6px 12px;font-size:12.5px;text-decoration:none;display:inline-block}
-.xsite:hover,.xsite:active{border-color:#4a505d}
+/* Artist links in the media inspector */
+.xsec{width:100%;padding-top:15px;margin-top:7px;border-top:1px solid var(--v-line)}
+.xhdr{color:var(--v-muted);font-size:.76rem;margin-bottom:7px}
+.xrow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px}
+.xname{font-size:.8rem;color:var(--v-ink);overflow-wrap:anywhere;margin-right:4px}
+.vlinks .xsite{border:1px solid var(--v-line);background:var(--v-surface);border-radius:6px;padding:3px 8px;
+ min-height:28px;font-size:.75rem;color:var(--v-ink);text-decoration:none}
+.vlinks .xsite:hover{border-color:var(--v-accent)}
 
 /* Source switch: shows which world the app is pointed at */
 /* source toggle lives in the bottom nav; it tints with the palette */
 #navsrc .ic{font-weight:700}
-#navsrc.r34{color:#aae5a4}
+#navsrc.r34{color:var(--acc)}
 
 /* video marker on a grid card */
 .vidbadge{position:absolute;left:6px;bottom:6px;background:#000a;color:#fff;
@@ -174,130 +312,152 @@ border-radius:50%;font-size:18px;cursor:pointer;display:none;z-index:15}
  * page never repaints mid-request or flashes a new colour over an empty grid.
  * ------------------------------------------------------------------------- */
 body[data-src-theme="rule34"]{
-  --bg:#101613;              /* rule34's green, darkened for text contrast */
-  --fg:#e9f5e8;
-  --dim:#8ea795;
-  --card:#17211b;
-  --acc:#aae5a4;             /* rule34's own green */
-  --amber:#c8e6a0;
-  --general:#aae5a4;
-  --artist:#f0873f;
-  --character:#79d6b0;
-  --copyright:#c084fc;
-  --meta:#9aa4b2;
-  --edge:#27392d;
+  --bg:#f1f4ed; --fg:#222a22; --dim:#556154; --card:#fbfdf8;
+  --acc:#316c43; --edge:#cbd5c7; --soft:#e4ecdf;
 }
-body[data-src-theme="rule34"] #navsrc{
-  background:#2f5c37;border-color:#4f8a5b;color:#dff5dc;
-}
-body[data-src-theme="rule34"] input[type=search],
-body[data-src-theme="rule34"] .viewbtn,
-body[data-src-theme="rule34"] select{border-color:var(--edge)}
 </style></head><body>
 
 <header id="hdr">
  <div class="bar">
-  <div class="wrap"><input id="q" type="search" autocomplete="off" spellcheck="false"
-   enterkeyhint="search"
-   placeholder="tags…  (space = AND, -tag = exclude, rating:s, score:>100)"><div id="ac"></div></div>
-  <span id="spin" title="loading" aria-hidden="true"></span>
-  <button class="viewbtn" id="searchbtn" title="search" aria-label="search"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg></button>
-  <button class="viewbtn" id="underscorebtn" title="insert _" aria-label="insert underscore">_</button>
-  <button class="viewbtn" id="favbtn" style="background:var(--card);border:1px solid #2c313c;color:var(--fg);padding:11px 14px;border-radius:10px;font-size:14px;cursor:pointer">♥ <span id="favn">0</span></button>
+  <button class="brand" id="brandhome" type="button" aria-label="Danbo home">
+   <svg class="brand-mark" aria-hidden="true" viewBox="0 0 36 36" fill="currentColor">
+    <path d="M2 2h23v6H8v17H2zM34 34H11v-6h17V11h6zM12 12h12v12H12z"/>
+   </svg><span class="brand-type">danbo</span>
+  </button>
+  <div class="wrap" role="search">
+   <div class="query-box">
+    <button class="query-tool" id="searchbtn" type="button" title="Search" aria-label="Search">
+     <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.7"/><path d="m16 16 4.5 4.5"/></svg>
+    </button>
+    <span id="spin" role="img" aria-label="Loading" aria-hidden="true"></span>
+    <input id="q" type="search" role="combobox" aria-autocomplete="list" aria-controls="ac" aria-expanded="false"
+     aria-label="Search tags" autocomplete="off" spellcheck="false" enterkeyhint="search" placeholder="Search Danbooru tags…">
+    <button class="query-tool" id="underscorebtn" type="button" title="Insert underscore" aria-label="Insert underscore"><span aria-hidden="true">_</span></button>
+   </div>
+   <div id="ac" role="listbox" aria-label="Tag suggestions"></div>
+  </div>
+  <button class="mast-action" id="filterbtn" type="button" aria-expanded="false" aria-controls="filterpanel">
+   <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+    <path d="M3 7h5m5 0h8M3 17h10m5 0h3"/><circle cx="10.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>
+   </svg><span class="filter-label">Filters</span>
+  </button>
+  <button class="mast-action" id="favbtn" type="button" aria-pressed="false">
+   <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M20.7 5.3a5.1 5.1 0 0 0-7.2 0L12 6.8l-1.5-1.5a5.1 5.1 0 0 0-7.2 7.2L12 21l8.7-8.5a5.1 5.1 0 0 0 0-7.2Z"/></svg>
+   Favorites <span id="favn">0</span>
+  </button>
  </div>
- <div class="filters">
-  <select id="sort" title="sort">
+ <div id="filterpanel" hidden>
+  <div class="filters" role="group" aria-label="Search filters">
+  <div class="filter-field"><label for="sort">Sort by</label><select id="sort">
    <option value="score">Top scored</option>
    <option value="date">Newest upload</option>
    <option value="date_asc">Oldest upload</option>
    <option value="id">Newest id</option>
    <option value="old">Oldest id</option>
-   <option value="fav">Most favourited</option>
+   <option value="fav">Most favorited</option>
    <option value="random">Random</option>
-  </select>
-  <button id="noai" type="button" class="viewbtn" title="hide AI-generated posts"
-   aria-pressed="false" style="display:none;font-size:12.5px;padding:9px 12px">no AI</button>
-  <select id="rating" title="rating">
+  </select></div>
+  <div class="filter-field"><label for="rating">Rating</label><select id="rating">
    <option value="">Any rating</option><option value="g">General</option>
    <option value="s">Sensitive</option><option value="q">Questionable</option>
    <option value="e">Explicit</option>
-  </select>
-  <select id="age" title="uploaded">
+  </select></div>
+  <div class="filter-field"><label for="age">Uploaded</label><select id="age">
    <option value="">All time</option>
    <option value="1d">Last 24 hours</option>
    <option value="1w">Last week</option>
    <option value="1m">Last month</option>
    <option value="3m">Last 3 months</option>
    <option value="1y">Last year</option>
-  </select>
-  <select id="count" title="per page">
+  </select></div>
+  <div class="filter-field"><label for="count">Posts per page</label><select id="count">
    <option value="30">30</option><option value="60">60</option><option value="100">100</option>
-  </select>
+  </select></div>
+  <button id="noai" type="button" aria-pressed="false" style="display:none">Hide AI posts</button>
+  </div>
+  <div id="meta"></div>
  </div>
- <div class="meta" id="meta"></div>
 </header>
 
-<div id="home">
-  <div class="sec" id="followsec" style="display:none">
-    <h2>Following <span class="more" id="followmore">manage</span></h2>
-    <div class="sub" id="followsub"></div>
-    <div class="followbar" id="followbar"></div>
+<main id="home">
+  <div class="sec collection-heading" id="exploresec">
+    <div><p class="sub" id="exploresub">Danbooru</p><h1 id="exploretitle">Explore</h1></div>
+    <span class="collection-count" id="collectionCount"></span>
   </div>
-  <div class="sec" id="exploresec">
-    <h2 id="exploretitle">Explore</h2>
-    <div class="sub" id="exploresub"></div>
+  <div class="sec" id="followsec" style="display:none">
+    <div class="follow-inner"><h2>Following</h2><div class="followbar" id="followbar"></div>
+    <button class="more" type="button" id="followmore" aria-label="Manage followed tags and artists">Manage</button></div>
   </div>
   <div class="grid" id="grid"></div>
-  <div class="empty" id="empty" style="display:none"></div>
-</div>
+  <div class="empty" id="empty" role="status" style="display:none"></div>
+</main>
 
 <div id="historypage" style="display:none">
-  <div class="sec"><h2>Recently viewed</h2>
-    <div class="sub" id="histsub"></div></div>
+  <div class="sec collection-heading"><h1>Recently viewed</h1>
+    <span class="collection-count" id="histsub"></span></div>
   <div class="grid" id="histgrid"></div>
 </div>
 <div id="followpage" style="display:none">
-  <div class="sec">
-    <h2>Followed tags &amp; artists</h2>
-    <div class="sub" id="fplist-sub"></div>
-    <div class="followbar" id="fplist" style="flex-wrap:wrap;overflow:visible"></div>
-  </div>
+  <div class="sec collection-heading"><h1>Following</h1><span class="collection-count" id="fplist-sub"></span></div>
+  <div class="sec"><div class="followbar" id="fplist"></div></div>
 </div>
 
 <button id="top" title="back to top">↑</button>
 
-<nav>
- <button id="navhome" class="on"><span class="ic">⌂</span>Home</button>
- <button id="navfav"><span class="ic">♥</span>Favourites</button>
- <button id="navfollow"><span class="ic">★</span>Following</button>
+<svg width="0" height="0" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;overflow:hidden">
+  <symbol id="gallery-heart" viewBox="0 0 24 24"><path d="M20.3 4.8a5 5 0 0 0-7.1 0L12 6.1l-1.2-1.3a5 5 0 1 0-7.1 7.1L12 20l8.3-8.1a5 5 0 0 0 0-7.1Z"/></symbol>
+  <symbol id="gallery-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10H15v-6H9v6H3Z"/></symbol>
+  <symbol id="gallery-following" viewBox="0 0 24 24"><path d="m12 3 2.7 5.7 6.2.8-4.5 4.4 1.1 6.2-5.5-3-5.5 3 1.1-6.2-4.5-4.4 6.2-.8Z"/></symbol>
+  <symbol id="gallery-history" viewBox="0 0 24 24"><path d="M3.5 10a8.5 8.5 0 1 1 .7 6M3 5v5h5m4-3v5l3.5 2"/></symbol>
+</svg>
+<nav aria-label="Main navigation">
+ <button id="navhome" class="on"><span class="ic"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><use href="#gallery-home"/></svg></span>Home</button>
+ <button id="navfav"><span class="ic"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><use href="#gallery-heart"/></svg></span>Favorites</button>
+ <button id="navfollow"><span class="ic"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><use href="#gallery-following"/></svg></span>Following</button>
  <button id="navsrc" title="switch source"><span class="ic" id="navsrcic">D</span>Danbo</button>
- <button id="navhistory"><span class="ic">↺</span>History</button>
+ <button id="navhistory"><span class="ic"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><use href="#gallery-history"/></svg></span>History</button>
 </nav>
 
-<div id="view">
+<div id="view" role="dialog" aria-modal="true" aria-labelledby="vtitle">
  <div class="vbar">
-  <button class="vclose" id="vclose">✕</button>
-  <div class="sp"></div>
-  <span id="vpos" style="color:#8b9099;font-size:12.5px"></span>
-  <button class="vfav" id="vfav">♥</button>
+  <button class="vclose" id="vclose" type="button">
+   <svg class="vicon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 5-7 7 7 7M4 12h16"/></svg>
+   Back to gallery
+  </button>
+  <div class="vbar-actions">
+   <span id="vpos" aria-label="Position in gallery"></span>
+   <button class="vfav" id="vfav" type="button" aria-label="Favorite" aria-pressed="false">
+    <svg class="vicon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 5.7a5.1 5.1 0 0 0-7.2 0L12 7l-1.3-1.3a5.1 5.1 0 0 0-7.2 7.2L12 21l8.5-8.1a5.1 5.1 0 0 0 0-7.2Z"/></svg>
+    <span id="vfavtext">Favorite</span>
+   </button>
+  </div>
  </div>
  <div class="scrollarea">
-  <div class="vstage" id="vstage">
-   <button class="varrow" id="vprev">‹</button>
-   <img id="vimg" alt="">
-   <button class="varrow" id="vnext">›</button>
-  </div>
-  <div class="strip" id="strip"></div>
-  <div id="recsec">
-   <h3 id="rechtml"></h3>
-   <div class="row" id="recrow"></div>
-  </div>
-  <div class="vinfo">
-   <div class="chips" id="vchips"></div>
-   <div class="vlinks" id="vlinks"></div>
-  </div>
-  <div class="vinfo" id="tagsec">
-   <div class="tags" id="vtags"></div>
+  <div class="vlayout">
+   <div class="vmedia">
+    <div class="vstage" id="vstage">
+     <button class="varrow" id="vprev" type="button" aria-label="Previous post"><svg class="vicon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg></button>
+     <img id="vimg" alt="">
+     <p class="vnotice" id="vnotice" role="status"></p>
+     <button class="varrow" id="vnext" type="button" aria-label="Next post"><svg class="vicon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 5 7 7-7 7"/></svg></button>
+    </div>
+    <div class="strip" id="strip" role="group" aria-label="Gallery filmstrip"></div>
+   </div>
+   <aside class="vinfo" aria-labelledby="vtitle">
+    <p class="vsource" id="vsource"></p>
+    <h2 id="vtitle"></h2>
+    <p id="vbyline"></p>
+    <dl class="vfacts" id="vchips"></dl>
+    <div class="vlinks" id="vlinks"></div>
+    <details id="tagsec" open>
+     <summary id="vtagslabel">Tags</summary>
+     <div class="tags" id="vtags"></div>
+    </details>
+   </aside>
+   <section id="recsec" aria-labelledby="rechtml">
+    <h3 id="rechtml">Related posts</h3>
+    <div class="row" id="recrow"></div>
+   </section>
   </div>
  </div>
 </div>
@@ -390,14 +550,23 @@ function buildQuery(){
    exactly that tag, which is what the tag pill implies. */
 function setQueryToTag(tag){
  q.value = tag;
- ac.style.display = 'none';
+ closeSuggestions();
  q.focus();
  q.setSelectionRange(q.value.length, q.value.length);
 }
 
 /* ---------------- grid + search ---------------- */
+function updateCollectionHeading(){
+ const saved=viewMode==='favs';
+ $('exploretitle').textContent=saved?'Favorites':q.value.trim()?'Search results':'Explore';
+ $('exploresub').textContent=saved?'Your collection':src==='rule34'?'Rule34':'Danbooru';
+ $('followsec').style.display=!saved && src==='danbo' && !q.value.trim() && follows.length?'':'none';
+}
+
+let pendingSearch=null;
 async function run(reset,noPush){
- if(loading)return;
+ syncHeader();
+ if(loading){if(reset)pendingSearch={noPush};return}
  loading=true;
  busy(1);
  // Don't blank the grid before the data arrives — a slow request would leave the
@@ -422,6 +591,8 @@ async function run(reset,noPush){
    d=await api(`${base}?q=${encodeURIComponent(q0)}&sort=${sortEl.value}&page=${requestedPage}&n=${n}&src=${src}${extra}`);
    if(d && !d.error) cache.set(ck,d);
   }
+  if(pendingSearch)return;
+  updateCollectionHeading();
   if(!d || d.error){
    const why = (d && d.error) ? d.error : 'no response';
    meta.textContent = 'error: ' + why;
@@ -429,7 +600,7 @@ async function run(reset,noPush){
       previous results while displaying an error, which read as the filter
       having done nothing. Clear it so the screen matches the message. */
    if(reset){
-    posts=[]; ids.clear(); g.innerHTML='';
+    posts=[]; ids.clear(); g.innerHTML=''; $('collectionCount').textContent='';
     empty.style.display='block';
     empty.textContent='Could not load: ' + why;
    }
@@ -457,11 +628,15 @@ async function run(reset,noPush){
   if(!posts.length){
    empty.style.display='block';
    empty.textContent=viewMode==='favs'
-    ?'Nothing here — tap a ♥ on any post to start your collection'
+    ?'Tap the heart on a post to add it to your favorites.'
     :'No results. Try fewer tags, or clear the rating filter.';
   }else empty.style.display='none';
   // the grid now holds real results: remember them for rec-list round-trips
   rememberGrid();
+  const count=d.total??(viewMode==='search' && !q0 && src==='danbo'?d.archive:null);
+  $('collectionCount').textContent=count!=null
+   ? Number(count).toLocaleString()+(d.capped?'+':'')+(Number(count)===1?' post':' posts')
+   : posts.length.toLocaleString()+' loaded';
   meta.innerHTML=`<span>${d.total!=null?d.total.toLocaleString()+(d.capped?'+':'')+' matches':(buildQuery()?'filtered':'—')}</span>
    <span>${posts.length} loaded</span><span>${Math.round(d.ms||0)}ms (${d.strategy||'-'})</span>
    <span>${(d.archive||0).toLocaleString()} posts indexed</span>`;
@@ -472,40 +647,58 @@ async function run(reset,noPush){
   // what made every later dropdown change do nothing.
   loading=false;
   busy(-1);
-  applyTheme();   // palette follows the content that just landed
+  if(pendingSearch){
+   const next=pendingSearch;pendingSearch=null;run(true,next.noPush);
+  }else applyTheme();
  }
 }
 
-function card(p){
- const a=document.createElement('a');
- a.className='card';
- const _ex=(p.ext||'').toLowerCase();
- const _isVid=(_ex==='mp4'||_ex==='webm');
- const _animExt=(p.ext||'').toLowerCase()==='gif';
- a.innerHTML=`<img loading="lazy" data-gif="${_animExt?1:0}"
-   data-anim="${_animExt?esc(imgUrl(p.original||p.sample,p.id,'original')):''}"
-   src="${imgUrl(p.thumb,p.id,'thumb')}" alt="">
-  ${p.source==='pawchive'
-    ? `<div class="badge">${esc((p.service||'pawchive').toUpperCase())}${p.pages>1?' · '+p.pages+' files':''}</div>`
-    : `<div class="sc">▲${p.score}</div>
-  <div class="badge">${esc((p.rating||'g').toUpperCase())} · #${p.id}</div>`}
-  ${_isVid?'<div class="vidbadge">▶</div>':''}
-  <button class="heart${p.fav?' on':''}" data-id="${p.id}" title="favourite">♥</button>`;
- a.querySelector('img').addEventListener('click',()=>openView(p.id));
- a.querySelector('.heart').addEventListener('click',ev=>{
-  ev.preventDefault();ev.stopPropagation();toggleFav(p.id,ev.currentTarget);
- });
- return a;
+function card(p,openPost,historyDetail){
+ const item=document.createElement('article');
+ item.className='card';
+ const ratio=p.w>0 && p.h>0 ? p.w/p.h : 1;
+ item.style.setProperty('--ratio',Math.min(1.85,Math.max(.72,ratio)).toFixed(3));
+ const ext=(p.ext||'').toLowerCase();
+ const artist=p.artist || (p.tags||[]).filter((_,i)=>(p.tagcats||[])[i]==='artist').join(', ');
+ const title=p.title || artist.replaceAll('_',' ') || 'Post #'+(p.src_id||p.id);
+ const parts=[];
+ if(p.title || artist) parts.push('#'+(p.src_id||p.id));
+ if(historyDetail) parts.push(historyDetail);
+ else{
+  if(ext) parts.push(ext.toUpperCase());
+  if(p.rating) parts.push(({g:'General',s:'Sensitive',q:'Questionable',e:'Explicit'})[p.rating]||p.rating);
+  if(p.score!=null) parts.push('↑ '+p.score);
+  if(p.source==='pawchive' && p.pages>1) parts.push(p.pages+' files');
+ }
+ const marker=ext==='mp4'||ext==='webm'?'▶  VIDEO':ext==='gif'?'GIF':'';
+ const saved=!!p.fav||favSet.has(p.id);
+ const favLabel=saved?'Remove from favorites':'Add to favorites';
+ item.innerHTML=`<button type="button" class="card-open">
+   <span class="card-media"><img loading="lazy" decoding="async" data-gif="${ext==='gif'?1:0}"
+    data-anim="${ext==='gif'?esc(imgUrl(p.original||p.sample,p.id,'original')):''}"
+    src="${esc(imgUrl(p.thumb,p.id,'thumb'))}" alt="">
+    ${marker?'<span class="media-badge">'+marker+'</span>':''}</span>
+   <span class="card-caption"><span class="card-title">${esc(title)}</span>
+    <span class="card-meta">${esc(parts.join(' · '))}</span></span>
+  </button>
+  <button type="button" class="heart${saved?' on':''}" data-id="${esc(String(p.id))}"
+    aria-label="${favLabel}" title="${favLabel}" aria-pressed="${saved}">
+    <svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><use href="#gallery-heart"/></svg>
+  </button>`;
+ item.querySelector('.card-open').addEventListener('click',openPost||(()=>openView(p.id)));
+ item.querySelector('.heart').addEventListener('click',ev=>toggleFav(p.id,ev.currentTarget,p));
+ return item;
 }
 
 function tile(p,caption){
- const d=document.createElement('div');
+ const d=document.createElement('button');
+ d.type='button';
  d.className='tile';
  const isVid=isVideo(p);
  d.innerHTML=`<img loading="lazy" src="${imgUrl(p.thumb,p.id,'thumb')}" alt="">
   ${isVid?'<span class="vbadge">▶</span>':''}
   <div class="cap">${esc(caption||('#'+p.id))}</div>`;
- d.querySelector('img').addEventListener('click',()=>{
+ d.addEventListener('click',()=>{
   // Open the tile in ITS OWN list, not the currently-open one. Passing ctx and
   // filtering `posts` was the bug that made recommendation clicks do nothing:
   // the viewer was already open, so the new list replaced the old one while
@@ -549,16 +742,15 @@ async function openFromTile(p, list){
  posts = L;
  curIdx = i;
  renderView();                    // paint immediately with what we have
- loadRecs(p.id);
- await hydratePost(posts[curIdx]); // then fill in tags + full metadata
- if(posts[curIdx] && posts[curIdx].id===p.id) renderView();
+ if(!isRemotePost(p))await hydratePost(p);
+ if(viewerPost===p&&view.classList.contains('open'))renderView();
 }
 
-async function toggleFav(id,btn){
+async function toggleFav(id,btn,selectedPost){
  /* remote fav client — remote ids are prefixed (r34..., px...) and need their
     own table, so the source and a payload travel with the request */
  const on=!favSet.has(id);
- const post=posts.find(p=>p&&p.id===id)||ctxPosts[id];
+ const post=selectedPost||posts.find(p=>p&&p.id===id)||ctxPosts[id];
  const remote=String(id).startsWith('r34')||String(id).startsWith('px');
  const qs=`/api/fav?id=${encodeURIComponent(id)}&on=${on?1:0}`
    +(remote?`&source=${encodeURIComponent(post&&post.source||'')}`
@@ -570,10 +762,17 @@ async function toggleFav(id,btn){
   return;
  }
  if(on)favSet.add(id);else favSet.delete(id);
- document.querySelectorAll(`.heart[data-id="${id}"]`).forEach(b=>b.classList.toggle('on',on));
+ if(post)post.fav=on;
+ cache.clear();
+ document.querySelectorAll(`.heart[data-id="${CSS.escape(String(id))}"]`).forEach(b=>{
+  b.classList.toggle('on',on);
+  b.setAttribute('aria-pressed',String(on));
+  b.title=on?'Remove from favorites':'Add to favorites';
+  b.setAttribute('aria-label',b.title);
+ });
  if(btn)btn.classList.toggle('on',on);
- if(curIdx>=0&&posts[curIdx]&&posts[curIdx].id===id){
-  posts[curIdx].fav=on;vfav.classList.toggle('on',on);
+ if(viewerPost?.id===id){
+  viewerPost.fav=on;setViewerFavorite(on);
  }
  if(!remote){
   const st=await api('/api/stats');
@@ -583,19 +782,32 @@ async function toggleFav(id,btn){
 }
 
 /* ---------------- autocomplete ---------------- */
-let acTimer,acItems=[],acIdx=-1;
-q.addEventListener('input',()=>{
+let acTimer,acItems=[],acIdx=-1,acRequest=0;
+function closeSuggestions(){
  clearTimeout(acTimer);
+ acRequest++;
+ acItems=[];
+ acIdx=-1;
+ ac.style.display='none';
+ q.setAttribute('aria-expanded','false');
+ q.removeAttribute('aria-activedescendant');
+}
+q.addEventListener('input',()=>{
+ closeSuggestions();
  const v=q.value.split(' ').pop();
- if(!v){ac.style.display='none';return}
+ if(!v)return;
+ const request=acRequest;
  acTimer=setTimeout(async()=>{
-  acItems=await api('/api/suggest?q='+encodeURIComponent(v));acIdx=-1;
-  if(!acItems.length){ac.style.display='none';return}
-  ac.innerHTML=acItems.map((t,i)=>`<div data-i="${i}"><span>${esc(t.name)}</span>
-   <small>${esc(t.cat)} · ${(t.count||0).toLocaleString()}</small></div>`).join('');
+  const items=await api('/api/suggest?q='+encodeURIComponent(v)+'&src='+encodeURIComponent(src));
+  if(request!==acRequest || !Array.isArray(items) || !items.length)return;
+  acItems=items;
+  ac.innerHTML=acItems.map((t,i)=>`<div id="ac-tag-${i}" role="option" aria-selected="false" data-i="${i}"><span>${esc(t.name)}</span>
+   <small>${esc(t.cat||t.category)} · ${(t.count||0).toLocaleString()}</small></div>`).join('');
   ac.style.display='block';
+  q.setAttribute('aria-expanded','true');
  },90);
 });
+ac.addEventListener('mousedown',e=>e.preventDefault());
 ac.addEventListener('click',e=>{const d=e.target.closest('div[data-i]');if(d)pick(+d.dataset.i)});
 function pick(i){
  const t=acItems[i];if(!t)return;
@@ -604,28 +816,36 @@ function pick(i){
  // Trailing space so the next tag can be typed straight away without gluing
  // onto this one ("1girlblue_eyes").
  q.value=parts.join(' ')+' ';
- ac.style.display='none';
+ closeSuggestions();
  run(true);
  q.focus();
  q.setSelectionRange(q.value.length,q.value.length);
 }
 q.addEventListener('keydown',e=>{
+ if(e.isComposing)return;
  if(ac.style.display==='block'){
   const rows=[...ac.children];
-  if(e.key==='ArrowDown'){e.preventDefault();acIdx=Math.min(acIdx+1,rows.length-1)}
-  else if(e.key==='ArrowUp'){e.preventDefault();acIdx=Math.max(acIdx-1,0)}
-  else if(e.key==='Enter'&&acIdx>=0){e.preventDefault();return pick(acIdx)}
-  else if(e.key==='Escape'){ac.style.display='none';return}
-  rows.forEach((r,i)=>r.classList.toggle('sel',i===acIdx));
-  if(acIdx>=0)rows[acIdx].scrollIntoView({block:'nearest'});
-  if(acIdx>=0)return;
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+   e.preventDefault();
+   acIdx=e.key==='ArrowDown'?Math.min(acIdx+1,rows.length-1):acIdx<0?rows.length-1:Math.max(acIdx-1,0);
+   rows.forEach((row,i)=>{
+    row.classList.toggle('sel',i===acIdx);
+    row.setAttribute('aria-selected',String(i===acIdx));
+   });
+   q.setAttribute('aria-activedescendant',rows[acIdx].id);
+   rows[acIdx].scrollIntoView({block:'nearest'});
+   return;
+  }
+  if(e.key==='Enter'&&acIdx>=0){e.preventDefault();return pick(acIdx)}
+  if(e.key==='Escape'){e.preventDefault();closeSuggestions();return}
+  if(e.key==='Tab'){closeSuggestions();return}
  }
  if(e.key==='Enter'){
   // Always submit on Enter, and always close the suggestion list first —
   // leaving it open swallowed the following keystrokes, which is why typing
   // tags by hand then pressing Enter did nothing.
   e.preventDefault();
-  ac.style.display='none';
+  closeSuggestions();
   q.blur();                 // dismisses the mobile keyboard so results are visible
   run(true);
  }
@@ -634,7 +854,7 @@ q.addEventListener('keydown',e=>{
 // Explicit search button: the only reliable way to submit on mobile when the
 // keyboard's Go key doesn't fire a keydown on every browser.
 $('searchbtn').addEventListener('click',()=>{
- ac.style.display='none';
+ closeSuggestions();
  q.blur();
  run(true);
 });
@@ -642,9 +862,36 @@ $('searchbtn').addEventListener('click',()=>{
 // Tapping the magnifier in a native <input type="search"> does not fire a
 // click event; listen for 'search' so the keyboard's Go button works too.
 q.addEventListener('search',()=>{
- ac.style.display='none';
+ closeSuggestions();
  run(true);
 });
+q.addEventListener('blur',closeSuggestions);
+
+const filterBtn=$('filterbtn'),filterPanel=$('filterpanel');
+function setFiltersOpen(open){
+ filterPanel.hidden=!open;
+ filterBtn.setAttribute('aria-expanded',String(open));
+}
+function syncHeader(){
+ const favorites=viewMode==='favs';
+ favbtn.classList.toggle('on',favorites);
+ favbtn.setAttribute('aria-pressed',String(favorites));
+ const active=[sortEl,ratingEl,ageEl,countEl].filter(el=>el.selectedIndex>0).length+
+  Number(src==='rule34' && noAI);
+ filterBtn.toggleAttribute('data-active',active>0);
+ filterBtn.setAttribute('aria-label',active?'Filters, '+active+' active':'Filters');
+}
+filterBtn.addEventListener('click',()=>setFiltersOpen(filterPanel.hidden));
+$('hdr').addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&!e.defaultPrevented&&!filterPanel.hidden){
+  setFiltersOpen(false);
+  filterBtn.focus();
+ }
+});
+document.addEventListener('pointerdown',e=>{
+ if(!filterPanel.hidden&&!$('hdr').contains(e.target))setFiltersOpen(false);
+});
+$('brandhome').addEventListener('click',()=>showTab('home'));
 
 /* ---------------- follows ---------------- */
 async function loadFollows(){
@@ -663,11 +910,10 @@ function renderFollows(){
   $('fplist-sub').textContent='';
   return;
  }
- sec.style.display='block';
- $('followsub').textContent=follows.length+' followed · newest first';
- bar.innerHTML=follows.map(f=>`<div class="fchip" data-k="${esc(f.kind)}" data-n="${esc(f.name)}">
-  ${f.cover?`<img src="${imgUrl(f.cover,0,'thumb')}" alt="">`:'<span style="width:24px"></span>'}
-  <span>${esc(f.name)}</span><span class="k">${esc(shortKind(f.kind))}</span></div>`).join('');
+ updateCollectionHeading();
+ bar.innerHTML=follows.map(f=>`<button type="button" class="fchip" data-k="${esc(f.kind)}" data-n="${esc(f.name)}">
+  ${f.cover?`<img src="${imgUrl(f.cover,0,'thumb')}" alt="">`:''}
+  <span>${esc(f.name.replaceAll('_',' '))}</span><span class="k">${esc(shortKind(f.kind))}</span></button>`).join('');
  bar.querySelectorAll('.fchip').forEach(c=>c.addEventListener('click',()=>{
   q.value=c.dataset.n;showTab('search');run(true);
  }));
@@ -700,7 +946,7 @@ async function toggleFollow(kind,name,btn){
 /* ---------------- history ---------------- */
 async function loadHistory(){
  const grid=$('histgrid'), sub=$('histsub');
- grid.innerHTML='<div class="sub" style="padding:10px 14px">loading…</div>';
+ grid.innerHTML='<div class="sub">Loading history…</div>';
  // merge local and remote viewing history, newest first
  const [d, dh] = await Promise.all([
    api('/api/history?limit=120'),
@@ -714,29 +960,21 @@ async function loadHistory(){
      const tb=(b._history&&(b._history.last_seen||b._history.last))||0;
      return tb-ta;
    });
- if(!list.length){grid.innerHTML='<div class="sub" style="padding:10px 14px">Nothing viewed yet.</div>';sub.textContent='';return}
+ if(!list.length){grid.innerHTML='<div class="sub">Your viewed posts will appear here.</div>';sub.textContent='';return}
  sub.textContent=list.length+' posts · most recent first';
  grid.innerHTML='';
  list.forEach(p=>{
-  const card=document.createElement('a');
-  card.className='card';
+  if(p.fav)favSet.add(p.id);
   const _ts=(p._history && (p._history.last_seen||p._history.last)) || 0;
   const when=_ts ? new Date(_ts*1000).toISOString().slice(0,10) : '';
-  card.innerHTML=`<img loading="lazy" src="${imgUrl(p.thumb,p.id,'thumb')}" alt="">
-   <div class="sc">↺ ${p._history.views||1}</div>
-   <div class="badge">${esc(when)}</div>
-   <button class="heart${p.fav?' on':''}" data-id="${p.id}">♥</button>`;
-  card.querySelector('img').addEventListener('click',()=>{
-   posts=list.slice(); viewPosts['_history']=posts;
-   curIdx=list.findIndex(x=>x.id===p.id); activeCtx='_history';
-   renderView();
-   // remote entries are already full records and have no local recs
-   if(!isRemotePost(p) && !p.remote) loadRecs(p.id);
-  });
-  card.querySelector('.heart').addEventListener('click',ev=>{
-   ev.preventDefault();ev.stopPropagation();toggleFav(p.id,ev.currentTarget)});
-  grid.appendChild(card);
+  const views=p._history?.views||1;
+  const detail=[when,views+(views===1?' view':' views')].filter(Boolean).join(' · ');
+  grid.appendChild(card(p,()=>{
+   viewPosts._history=list;
+   openView(p.id,'_history');
+  },detail));
  });
+ watchGifThumbs();
 }
 
 /* ---------------------------------------------------------------------------
@@ -810,7 +1048,7 @@ async function navRestore(st) {
       if (viewMode !== st.view) {
         viewMode = st.view;
         favbtn.classList.toggle('on', viewMode === 'favs');
-        $('exploresec').style.display = viewMode === 'favs' ? 'none' : 'block';
+        updateCollectionHeading();
       }
     }
     // restore the query text and re-run only if it actually differs
@@ -834,11 +1072,9 @@ async function navRestore(st) {
         posts = list;
         curIdx = idx;
         renderView();
-        loadRecs(st.open);
-        await hydratePost(posts[curIdx]);
-        renderView();
-        view.classList.add('open');
-        document.body.style.overflow = 'hidden';
+        const current=posts[curIdx];
+        if(!isRemotePost(current))await hydratePost(current);
+        if(viewerPost===current&&view.classList.contains('open'))renderView();
       }
     }
   } finally {
@@ -856,7 +1092,7 @@ navReplace();
 /* -------------------------------------------------------------------------- */
 /* ---------------- tabs ---------------- */
 function showTab(t,noPush){
- $('navhome').classList.toggle('on',t==='home');
+ $('navhome').classList.toggle('on',t==='home'||t==='search');
  /* SEARCH-NAV-GONE: no Search button in the nav */
  $('navfav').classList.toggle('on',t==='favs');
  $('navfollow').classList.toggle('on',t==='follow');
@@ -865,9 +1101,6 @@ function showTab(t,noPush){
  $('historypage').style.display=t==='history'?'block':'none';
  $('home').style.display=(t==='follow'||t==='history'||t==='pixiv'||t==='rule34'||t==='pxfeed')?'none':'block';
  $('hdr').style.display=(t==='follow'||t==='history'||t==='pixiv'||t==='rule34'||t==='pxfeed')?'none':'block';
- $('exploresec').style.display=(t==='home')?'block':'none';
- $('followsec').style.display=(t==='home'&&follows.length)?'block':'none';
- g.style.display=(t==='follow'||t==='history'||t==='pixiv'||t==='rule34'||t==='pxfeed')?'none':'grid';
  // When restoring history we must NOT re-run: run(true) clears `posts` and
  // wipes the grid the user just came back to. Only rebuild if we have nothing.
  if(t==='home'){
@@ -885,7 +1118,7 @@ function showTab(t,noPush){
    if(q.value){q.value=''}
    // filters are deliberate choices: keep rating and time range, only the
    // free-text query is cleared
-   ac.style.display='none';
+   closeSuggestions();
    run(true, noPush===true);
   }
  }
@@ -893,6 +1126,7 @@ function showTab(t,noPush){
  if(t==='favs'){viewMode='favs';favbtn.classList.add('on');run(true)}
  if(t==='follow'){loadFollows()}
  if(t==='history'){loadHistory()}
+ updateCollectionHeading();
  window.scrollTo({top:0});
  // Back should undo a tab switch
  if(!noPush) navPush();
@@ -905,7 +1139,7 @@ $('followmore').addEventListener('click',()=>showTab('follow'));
 favbtn.addEventListener('click',()=>{
  viewMode=viewMode==='favs'?'search':'favs';
  favbtn.classList.toggle('on',viewMode==='favs');
- $('exploresec').style.display=viewMode==='favs'?'none':'block';
+ updateCollectionHeading();
  run(true);scrollTo({top:0});
 });
 $('underscorebtn').addEventListener('click',()=>{
@@ -915,6 +1149,7 @@ $('underscorebtn').addEventListener('click',()=>{
  const pos=a+1;
  q.focus();
  try{q.setSelectionRange(pos,pos)}catch(e){}
+ q.dispatchEvent(new Event('input'));
 });
 /* Parallel worlds: one button flips the entire app between the local Danbooru
  * archive and rule34. Search, filters, paging and the viewer are the same code
@@ -947,13 +1182,11 @@ function applySrc(){
  if(hideRemote && viewMode==='favs'){viewMode='search';favbtn.classList.remove('on')}
  const _noai=$('noai');
  if(_noai)_noai.style.display = hideRemote ? '' : 'none';
- $('exploresub').textContent = hideRemote
-   ? 'rule34.xxx — remote booru'
-   : 'Popular across the local archive';
- $('exploretitle').textContent = hideRemote ? 'Explore Rule34' : 'Explore';
- $('q').placeholder = hideRemote
-   ? 'rule34 tags…  (space = AND, sort:score)'
-   : 'tags…  (space = AND, -tag = exclude, rating:s, score:>100)';
+ updateCollectionHeading();
+ q.placeholder = hideRemote ? 'Search Rule34 tags…' : 'Search Danbooru tags…';
+ q.title = hideRemote ? 'Separate tags with spaces' : 'Separate tags with spaces. Use -tag to exclude a tag.';
+ closeSuggestions();
+ syncHeader();
 }
 function setSrc(v,quiet){
  src = (v==='rule34') ? 'rule34' : 'danbo';
@@ -974,9 +1207,6 @@ $('noai').addEventListener('click',()=>{
  noAI=!noAI;
  $('noai').classList.toggle('on',noAI);
  $('noai').setAttribute('aria-pressed',noAI?'true':'false');
- $('noai').style.background = noAI ? 'var(--acc)' : '';
- $('noai').style.color = noAI ? '#101613' : '';
- $('noai').style.borderColor = noAI ? 'var(--acc)' : '';
  run(true);
 });
 sortEl.addEventListener('change',()=>run(true));
@@ -1005,16 +1235,15 @@ async function openView(id,ctx){
  // openView remote guard: remote favourites come back as full payloads from
  // their own table. Recommendations and hydration are local-only operations
  // keyed on a local post id, so neither may run for them.
- const _isRemote = isRemotePost(posts[curIdx]) || posts[curIdx].remote === true;
+ const current=posts[curIdx];
  renderView();
- if(!_isRemote) loadRecs(id);
  // opening a post is Back-able: Back closes the viewer, not the site
  navPush({open:id, ctx:activeCtx});
- if(!_isRemote){
+ if(!isRemotePost(current)){
   // Grid payloads are light (no tags) — hydrate before the tag section can paint
-  await hydratePost(posts[curIdx]);
+  await hydratePost(current);
  }
- renderView();
+ if(viewerPost===current&&view.classList.contains('open'))renderView();
 }
 /* Stage the main media: <video> for mp4/webm/gif-video posts, <img> otherwise.
    Mobile Safari/Chrome need playsinline + preload=metadata, and the proxy must
@@ -1036,6 +1265,7 @@ let _hadInteraction = false;
 function autoplayVideo(v){
  v.muted = !_hadInteraction;          // unmuted if we've already earned a gesture
  const attempt=()=>{
+  if(!v.isConnected||!view.classList.contains('open'))return;
   const pr=v.play();
   if(!pr||!pr.then) return;
   pr.then(()=>{
@@ -1047,8 +1277,7 @@ function autoplayVideo(v){
    const p2=v.play();
    if(p2&&p2.catch) p2.catch(()=>{
     v.dataset.tapToPlay='1';
-    const h=$('rechtml');
-    if(h) h.textContent='Tap the video to play';
+    if(v.isConnected)$('vnotice').textContent='Tap the video to play';
    });
   });
  };
@@ -1058,54 +1287,109 @@ function autoplayVideo(v){
  setTimeout(()=>{ if(v.paused) attempt(); },900);
 }
 
+let viewerOpener=null, viewerPost=null;
+function showViewer(p){
+ if(!view.classList.contains('open')){
+  viewerOpener=document.activeElement;
+  view.classList.add('open');
+  document.body.style.overflow='hidden';
+  $('vclose').focus({preventScroll:true});
+ }
+ if(viewerPost?.id!==p.id) view.querySelector('.scrollarea').scrollTop=0;
+ viewerPost=p;
+}
+
 function setStage(p){
- const stage=$('vstage');
- const ex=(p.ext||'').toLowerCase();
- stage.querySelectorAll('video').forEach(v=>{try{v.pause()}catch(e){}});
- const vid=stage.querySelector('video');
- if(ex==='mp4'||ex==='webm'){
-  const mv = vid || document.createElement('video');
-  mv.id='vimg';
-  mv.controls=true; mv.loop=true; mv.playsInline=true;
-  mv.setAttribute('playsinline',''); mv.setAttribute('webkit-playsinline','');
-  mv.setAttribute('disablepictureinpicture','');
-  // preload='auto' (not 'metadata'): iOS refuses to begin playback on a video
-  // whose data isn't loaded, which is why autoplay silently did nothing on a
-  // phone while working in an emulated desktop viewport.
-  mv.preload='auto'; mv.poster=imgUrl(p.sample||p.thumb,p.id,'sample');
-  mv.src=imgUrl(p.original||p.sample,p.id,'original');
-  if(!vid){ stage.insertBefore(mv, stage.querySelector('#vnext')); vimg.style.display='none'; }
+ const stage=$('vstage'), notice=$('vnotice');
+ const ext=(p.ext||'').toLowerCase();
+ const video=ext==='mp4'||ext==='webm';
+ const original=video||ext==='gif';
+ const url=original?(p.original||p.sample||p.thumb):(p.sample||p.thumb||p.original);
+ const key=JSON.stringify([p.id,url,video]);
+ if(stage.dataset.media===key)return;
+ stage.dataset.media=key;
+ notice.textContent='';
+ const old=stage.querySelector('video');
+ if(old){old.pause();old.remove()}
+ vimg.onerror=null;
+ vimg.hidden=video||!url;
+ vimg.style.display=vimg.hidden?'none':'';
+ if(!url){vimg.removeAttribute('src');notice.textContent='Media unavailable';return}
+ if(video){
+  const mv=document.createElement('video');
+  mv.controls=true;mv.loop=true;mv.playsInline=true;mv.preload='auto';
+  mv.setAttribute('playsinline','');mv.setAttribute('webkit-playsinline','');
+  mv.setAttribute('aria-label',p.title||'Video for post '+(p.src_id||p.id));
+  if(p.sample||p.thumb) mv.poster=imgUrl(p.sample||p.thumb,p.id,'sample');
+  mv.src=imgUrl(url,p.id,'original');
+  mv.addEventListener('error',()=>{if(mv.isConnected)notice.textContent='Video unavailable'});
+  mv.addEventListener('playing',()=>{notice.textContent=''});
+  stage.insertBefore(mv,notice);
   autoplayVideo(mv);
   return;
  }
- // image path
- if(vid){try{vid.pause()}catch(e){}; vid.remove()}
- vimg.style.display='';
- if(ex==='gif' && p.original){vimg.src=imgUrl(p.original,p.id,'original')}
- else {vimg.src=imgUrl(p.sample||p.thumb,p.id,'sample')}
- vimg.onerror=()=>{if(p.thumb)vimg.src=imgUrl(p.thumb,p.id,'thumb')};
+ vimg.alt=p.title||'Image for post '+(p.src_id||p.id);
+ const fallback=p.thumb?imgUrl(p.thumb,p.id,'thumb'):'';
+ vimg.onerror=()=>{
+  if(fallback&&vimg.getAttribute('src')!==fallback){vimg.src=fallback;return}
+  vimg.style.display='none';
+  notice.textContent='Image unavailable';
+ };
+ vimg.src=imgUrl(url,p.id,original?'original':'sample');
 }
 
-function renderView(){
- const p=posts[curIdx];if(!p)return;
- view.classList.add('open');
- document.body.style.overflow='hidden';
+function setViewerFavorite(on){
+ vfav.classList.toggle('on',on);
+ vfav.setAttribute('aria-pressed',String(on));
+ $('vfavtext').textContent=on?'Favorited':'Favorite';
+}
+
+function renderView(p=posts[curIdx]){
+ if(!p)return;
+ const changed=viewerPost?.id!==p.id;
+ showViewer(p);
  setStage(p);
- // recommendations come from local tag affinity; meaningless for a remote post
- if(!isRemotePost(p)) loadRecs(p.id);
- vpos.textContent=`${curIdx+1} / ${posts.length}`;
- /* remote fav viewer: remote posts are favouritable now (their own table),
-    so the heart stays visible for them too. */
- const _remote=isRemotePost(p);
- vfav.style.display='';
- vfav.classList.toggle('on',!!p.fav);
- const chips=[`<span class="chip r-${esc(p.rating)}">${esc((p.rating||'g').toUpperCase())}</span>`,
-  `<span class="chip">▲ ${p.score}</span>`,`<span class="chip">♥ ${p.favs||0}</span>`];
- if(p.w)chips.push(`<span class="chip">${p.w}×${p.h}</span>`);
- if(p.created_at)chips.push(`<span class="chip">${new Date(p.created_at*1000).toISOString().slice(0,10)}</span>`);
- chips.push(`<span class="chip">#${p.id}</span>`);
- vchips.innerHTML=chips.join('');
+ const remote=isRemotePost(p);
+ const standalone=curIdx<0;
+ const sources={pixiv:'Pixiv',rule34:'Rule34',pawchive:'Pawchive'};
+ const source=remote?(sources[p.source]||'Archive'):'Danbooru';
+ const ext=(p.ext||'').toLowerCase();
+ const type=ext==='mp4'||ext==='webm'?'Video':ext==='gif'?'Animation':ext==='zip'?'Archive':'Image';
+ const postId=p.src_id??p.id;
+ view.dataset.mediaSource=remote?p.source:'danbo';
+ $('vsource').textContent=source+' / '+type;
+ $('vtitle').textContent=p.title||'Post #'+postId;
  const tg=p.tags||[],cats=p.tagcats||[];
+ const artists=tg.filter((_,i)=>cats[i]==='artist').map(t=>t.replace(/_/g,' '));
+ $('vbyline').textContent=artists.length?'By '+artists.join(', '):p.author?(p.source==='rule34'?'Uploaded by ':'By ')+p.author:'';
+ vpos.textContent=standalone?'':(curIdx+1)+' / '+posts.length;
+ $('vprev').hidden=standalone;
+ $('vnext').hidden=standalone;
+ $('vprev').disabled=curIdx<=0;
+ $('vnext').disabled=curIdx===posts.length-1 && (atEnd||activeCtx!=='_main');
+ setViewerFavorite(!!p.fav||favSet.has(p.id));
+ const facts=[];
+ if(ext)facts.push(['File type',ext.toUpperCase()]);
+ if(p.w&&p.h)facts.push(['Dimensions',p.w+' × '+p.h]);
+ if(p.size>0){
+  const mb=p.size/(1024*1024);
+  facts.push(['File size',mb>=1?mb.toFixed(1)+' MiB':Math.ceil(p.size/1024)+' KiB']);
+ }
+ if(p.pages>1)facts.push(['Pages',p.pages]);
+ const rating={g:'General',s:'Sensitive',q:'Questionable',e:'Explicit',r18:'R-18'}[p.rating];
+ if(rating)facts.push(['Rating',rating]);
+ if(p.score!=null)facts.push(['Score',p.score]);
+ if(p.favs!=null&&!remote)facts.push(['Favorites',p.favs]);
+ if(p.created_at){
+  const date=new Date(Number(p.created_at)?Number(p.created_at)*1000:p.created_at);
+  if(!Number.isNaN(date.getTime()))facts.push(['Published',date.toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'})]);
+ }
+ if(p.title)facts.push(['Post ID',postId]);
+ vchips.innerHTML=facts.map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(String(value))}</dd></div>`).join('');
+ $('vtagslabel').textContent='Tags ('+tg.length+')';
+ $('tagsec').hidden=!tg.length;
+ $('recsec').hidden=remote;
+ if(changed&&!remote)loadRecs(p.id);
  // Order tags the way Danbooru does: copyright (series), character, artist,
  // then meta, then general last. Identity tags are what people scan for, so
  // they belong at the top rather than buried among 60 general tags.
@@ -1136,26 +1420,14 @@ vtags.querySelectorAll('.tag').forEach(b=>{
  // Sources are the artist's original page, often long-dead. Never auto-link an
  // unverified host: squatted domains redirect to spam. Show the hostname as
  // text, and only make known image hosts clickable.
- const srcLink = p.source_safe
-   ? `<a href="${esc(p.source)}" target="_blank" rel="noopener noreferrer">source: ${esc(p.source_host)} ↗</a>`
-   : (p.source_host ? `<span class="srchost" title="not opened — this host is unverified">source: ${esc(p.source_host)}</span>` : '');
- const remote=isRemotePost(p);
- if(remote){
-  // Remote post: link to the site it came from, and skip the local-only rows.
-  vlinks.innerHTML=`<a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer">`+
-   `${p.source==='rule34'?'rule34.xxx':'Pixiv'} post ↗</a>`+
-   (p.original?`<a href="${esc(p.original)}" target="_blank" rel="noopener noreferrer">original file ↗</a>`:'')+
-   (elsewhereLinks(tg,cats));
-  wireElsewhere();
-  buildStrip();
-  return;
- }
- vlinks.innerHTML=`<a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer">Danbooru post ↗</a>`+
-  (p.original?`<a href="${esc(p.original)}" target="_blank" rel="noopener noreferrer">original file ↗</a>`:'')+
-  srcLink+
-  elsewhereLinks(tg,cats);
+ const srcLink=p.source_safe
+  ? `<a href="${esc(p.source)}" target="_blank" rel="noopener noreferrer">${esc(p.source_host)} ↗</a>`
+  : p.source_host?`<span class="srchost">${esc(p.source_host)}</span>`:'';
+ vlinks.innerHTML=(p.page?`<a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer">${source} post ↗</a>`:'')+
+  (p.original?`<a href="${esc(p.original)}" target="_blank" rel="noopener noreferrer">Original file ↗</a>`:'')+
+  (!remote?srcLink:'')+elsewhereLinks(tg,cats);
  wireElsewhere();
- buildStrip();
+ if(changed)buildStrip();
 }
 
 /* Cross-site lookup for an artist.
@@ -1249,43 +1521,52 @@ function wireElsewhere(){
  });
 }
 
-function isRemotePost(p){ return !!(p && p.source && p.source!=='danbooru') }
+function isRemotePost(p){
+ // A local Danbooru post's source is usually the URL supplied by its artist.
+ return !!p&&(p.remote===true||['pixiv','rule34','pawchive'].includes(p.source));
+}
 
 function buildStrip(){
- strip.innerHTML=posts.map((p,i)=>`<img data-i="${i}" class="${i===curIdx?'cur':''}"
-  src="${imgUrl(p.thumb,p.id,'thumb')}" alt="">`).join('');
- strip.querySelectorAll('img').forEach(im=>im.addEventListener('click',async()=>{
-  curIdx=+im.dataset.i;
-  renderView();
-  loadRecs(posts[curIdx].id);
-  // paint immediately, then fill in tags for the newly-current post
-  const p=posts[curIdx];
-  await hydratePost(p);
-  if(posts[curIdx]===p) renderView();
- }));
- const cur=strip.querySelector('img.cur');
- if(cur)cur.scrollIntoView({block:'nearest',inline:'center'});
+ const focused=strip.contains(document.activeElement);
+ strip.replaceChildren();
+ if(curIdx<0||posts.length<2)return;
+ const fragment=document.createDocumentFragment();
+ posts.forEach((p,i)=>{
+  const button=document.createElement('button');
+  button.type='button';button.dataset.i=i;
+  button.tabIndex=i===curIdx?0:-1;
+  button.setAttribute('aria-label','View post '+(p.src_id??p.id));
+  if(i===curIdx)button.setAttribute('aria-current','true');
+  const img=document.createElement('img');
+  img.loading='lazy';img.src=imgUrl(p.thumb,p.id,'thumb');img.alt='';
+  button.append(img);fragment.append(button);
+ });
+ strip.append(fragment);
+ const current=strip.children[curIdx];
+ strip.scrollLeft+=current.getBoundingClientRect().left-strip.getBoundingClientRect().left-(strip.clientWidth-current.offsetWidth)/2;
+ if(focused)current.focus({preventScroll:true});
 }
+
+strip.addEventListener('click',ev=>{
+ const button=ev.target.closest('button[data-i]');
+ if(button)step(Number(button.dataset.i)-curIdx);
+});
 
 let recCache=new Map();
 async function loadRecs(id){
- const row=$('recrow'),head=$('rechtml');
- head.textContent='Related';
- // Related is computed from the local archive by post id. A remote id cannot be
- // looked up that way, so say so instead of rendering an error or hanging.
- if(String(id).startsWith('r34') || String(id).startsWith('px')){
-  row.innerHTML='<div class="sub" style="padding:6px 0">Related is only available for local archive posts.</div>';
-  return;
- }
- row.innerHTML='<div class="sub" style="padding:6px 0">finding related…</div>';
+ const row=$('recrow');
+ if(isRemotePost(viewerPost))return;
+ row.textContent='Loading related posts…';
  let d=recCache.get(id);
- if(!d){d=await api('/api/recs?id='+id);recCache.set(id,d)}
- const list=(d.posts||[]).filter(p=>p.id!==id);
- if(!list.length){row.innerHTML='<div class="sub" style="padding:6px 0">No related posts can be matched yet.</div>';return}
- head.textContent='Related ('+Math.round(d.ms||0)+'ms)';
- row.innerHTML='';
+ if(!d){
+  try{d=await api('/api/recs?id='+id)}catch(e){d=null}
+  if(d&&!d.error)recCache.set(id,d);
+ }
+ if(viewerPost?.id!==id||!view.classList.contains('open'))return;
+ const list=(d?.posts||[]).filter(p=>p.id!==id);
+ if(!list.length){row.textContent=d&&!d.error?'No related posts found.':'Related posts unavailable.';return}
+ row.replaceChildren();
  const ctx='rec:'+id;
- // register the row's own list so clicking a tile opens THAT list
  recPosts.set(ctx,list);
  viewPosts[ctx]=list;
  list.forEach(p=>{p._ctx=ctx;row.appendChild(tile(p,'#'+p.id))});
@@ -1317,52 +1598,39 @@ function restoreMainGrid(){
 }
 
 function closeView(noHistory){
- // stop any playing video: it must not keep running behind a closed viewer
- document.querySelectorAll('#vstage video').forEach(v=>{try{v.pause()}catch(e){}});
+ const video=$('vstage').querySelector('video');
+ if(video){video.pause();video.remove()}
+ delete $('vstage').dataset.media;
+ viewerPost=null;
  view.classList.remove('open');document.body.style.overflow='';
- if(r34ViewOpen){
-  r34ViewOpen=false;
-  $('vprev').style.display='';$('vnext').style.display='';
-  $('recsec').style.display='';$('vstage').style.display='';
-  return;
- }
- if(pxViewOpen){
-  // Closing a Pixiv artwork must not restore the booru grid: that would swap
-  // the visible tab underneath the user. Just reset the viewer for next time.
-  pxViewOpen=false;
-  $('vprev').style.display='';$('vnext').style.display='';
-  $('recsec').style.display='';$('vstage').style.display='';
-  return;
- }
- // Leaving a recommendation list must put the grid back, or `posts` stays the
- // rec list and grid cards can no longer be found (clicking them does nothing).
+ if(viewerOpener?.isConnected)viewerOpener.focus({preventScroll:true});
+ viewerOpener=null;
+ if(curIdx<0)return;
+ const hasViewerEntry=history.state?.open!=null;
  restoreMainGrid();
- // Closing with the X should consume the viewer's own history entry, so the
- // next Back goes to the search rather than re-showing the just-closed post.
- // But never do this from a rec list: the target entry is rec-context, and
- // restoring it leaves `posts` as the rec list (grid becomes unclickable).
- const fromRec = typeof activeCtx === 'string' && activeCtx.indexOf('rec:') === 0;
- if(!noHistory && !restoring && navDepth>0 && !fromRec){
+ if(!noHistory&&!restoring&&navDepth>0&&hasViewerEntry){
   navDepth--;
   try{history.back()}catch(e){}
  }
 }
 async function step(d){
+ if(!d||curIdx<0)return;
  const n=curIdx+d;
  if(n<0)return;
- // Reaching the end of the loaded list while paging the viewer asks for the
- // next grid page. That is a PAGINATION load, not a scroll load: it must not
- // set `atEnd`/advance grid state in a way that stops the grid loading later.
- if(n>=posts.length){await run(false);if(n>=posts.length)return}
- curIdx=n;renderView();loadRecs(posts[curIdx].id);
- // paging into a light-payload post must hydrate it too, or tags vanish again
+ if(n>=posts.length){
+  if(activeCtx!=='_main'||atEnd)return;
+  await run(false);
+  if(!view.classList.contains('open')||n>=posts.length)return;
+ }
+ curIdx=n;
  const p=posts[curIdx];
- await hydratePost(p);
- if(posts[curIdx]===p) renderView();
+ renderView();
+ if(!isRemotePost(p))await hydratePost(p);
+ if(viewerPost===p&&view.classList.contains('open'))renderView();
 }
 $('vprev').addEventListener('click',()=>step(-1));
 $('vnext').addEventListener('click',()=>step(1));
-$('vclose').addEventListener('click',closeView);
+$('vclose').addEventListener('click',()=>closeView());
 
 /* Tapping the blank space around the image closes the viewer, same as Escape.
  *
@@ -1397,14 +1665,35 @@ $('vclose').addEventListener('click',closeView);
   closeView();
  });
 })();
-vfav.addEventListener('click',()=>{const p=posts[curIdx];if(p)toggleFav(p.id,null)});
+vfav.addEventListener('click',()=>{if(viewerPost)toggleFav(viewerPost.id,null)});
 document.addEventListener('keydown',e=>{
  if(!view.classList.contains('open'))return;
- if(e.key==='Escape')closeView();
- else if(e.key==='ArrowLeft')step(-1);
- else if(e.key==='ArrowRight')step(1);
- else if(e.key==='f'||e.key==='F'){const p=posts[curIdx];if(p)toggleFav(p.id,null)}
+ if(e.key==='Tab'){
+  const items=[...view.querySelectorAll('button:not(:disabled),a[href],summary,video[controls]')]
+   .filter(el=>el.tabIndex!==-1&&el.getClientRects().length);
+  const first=items[0],last=items[items.length-1];
+  if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus()}
+  else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}
+  return;
+ }
+ if(e.key==='Escape'){e.preventDefault();closeView();return}
+ if(e.ctrlKey||e.metaKey||e.altKey||e.target.closest?.('video,input,textarea,select'))return;
+ if(e.key==='ArrowLeft'){e.preventDefault();step(-1)}
+ else if(e.key==='ArrowRight'){e.preventDefault();step(1)}
+ else if(e.key.toLowerCase()==='f'&&!e.repeat&&viewerPost)toggleFav(viewerPost.id,null);
 });
+let swipeStart=null;
+$('vstage').addEventListener('touchstart',e=>{
+ swipeStart=e.touches.length===1&&!e.target.closest('button,video')?e.touches[0]:null;
+},{passive:true});
+$('vstage').addEventListener('touchend',e=>{
+ if(!swipeStart)return;
+ const touch=e.changedTouches[0];
+ const dx=touch.clientX-swipeStart.clientX,dy=touch.clientY-swipeStart.clientY;
+ swipeStart=null;
+ if(!e.touches.length&&Math.abs(dx)>60&&Math.abs(dx)>2*Math.abs(dy))step(dx<0?1:-1);
+},{passive:true});
+$('vstage').addEventListener('touchcancel',()=>{swipeStart=null},{passive:true});
 /* ---------------------------------------------------------------------------
  * Infinite scroll
  *
@@ -1490,7 +1779,6 @@ function setupInfiniteScroll(){
  */
 let remoteFavSet=new Set();
 let pxPosts=[], pxIds=new Set(), pxPage=0, pxAtEnd=false, pxLoading=false, pxQ='';
-let pxViewOpen=false;
 
 function pxCard(p){
  const a=document.createElement('a');
@@ -1543,29 +1831,14 @@ function pxShow(){
  if(!pxPosts.length&&pxQ)pxRun(true);
 }
 
+function openStandalonePost(p){
+ curIdx=-1;
+ ctxPosts[p.id]=p;
+ renderView(p);
+}
+
 function openPixiv(p){
- // The viewer is shared with the booru side, so adapt Pixiv data to the same
- // slots: image, chips, links, tags. Prev/next and recommendations are booru
- // concepts (post ids, tag affinity) and are hidden here.
- curIdx=-1; pxViewOpen=true;
- if(p.pages>1){$('vstage').style.display='none'}else{$('vstage').style.display=''}
- $('vimg').src=imgUrl(p.sample||p.thumb,'','sample');
- $('vimg').style.display='block';
- $('vprev').style.display='none';$('vnext').style.display='none';
- $('strip').innerHTML='';$('recsec').style.display='none';
- $('vchips').innerHTML=
-   `<span class="chip">Pixiv · #${esc(p.src_id)}</span>`+
-   `<span class="chip">${p.w}×${p.h}</span>`+
-   (p.pages>1?`<span class="chip">${p.pages} pages</span>`:'')+
-   `<span class="chip">${esc((p.rating||'g').toUpperCase())}</span>`;
- $('vlinks').innerHTML=
-   `<div style="padding:4px 0">${esc(p.title||'(untitled)')}</div>`+
-   `<div style="color:#8b9099;font-size:12.5px">${esc(p.author||'')}</div>`+
-   `<div style="padding-top:6px"><a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer nofollow">Open on Pixiv</a></div>`;
- $('vtags').innerHTML=(p.tags||[]).map(t=>
-   `<span class="tag">${esc(t)}</span>`).join('');
- $('tagsec').style.display='';
- $('view').style.display='flex';
+ openStandalonePost(p);
 }
 
 // Pixiv infinite scroll: separate counter, same near-bottom test.
@@ -1586,7 +1859,6 @@ window.addEventListener('scroll',()=>{
  * Kept separate from the local Danbooru feed for the same reason as Pixiv.
  */
 let r34Posts=[], r34Ids=new Set(), r34Page=0, r34AtEnd=false, r34Loading=false, r34Q='';
-let r34ViewOpen=false;
 
 function r34Card(p){
  const a=document.createElement('a');
@@ -1634,29 +1906,7 @@ function r34Show(){
 }
 
 function openR34(p){
- curIdx=-1; r34ViewOpen=true;
- const isVideo=(p.ext==='mp4'||p.ext==='webm');
- if(isVideo){
-  $('vstage').style.display='';
-  $('vimg').style.display='none';
-  $('vstage').innerHTML=`<video controls autoplay muted playsinline style="max-width:100%;max-height:70vh"><source src="${imgUrl(p.original||p.sample,'','original')}"></video>`;
- }else{
-  $('vstage').innerHTML=`<button class="varrow" id="vprev">‹</button><img id="vimg" alt=""><button class="varrow" id="vnext">›</button>`;
-  $('vstage').style.display='';
-  $('vimg').style.display='block';
-  $('vimg').src=imgUrl(p.sample||p.thumb,'','sample');
- }
- $('vprev').style.display='none';$('vnext').style.display='none';
- $('strip').innerHTML='';$('recsec').style.display='none';
- $('vchips').innerHTML=`<span class="chip">Rule34 · #${esc(p.src_id)}</span>`+
-  `<span class="chip">${p.w}×${p.h}</span>`+
-  `<span class="chip">${esc((p.rating||'q').toUpperCase())}</span>`;
- $('vlinks').innerHTML=(p.author?`<div style="color:#8b9099;font-size:12.5px">${esc(p.author)}</div>`:'')+
-  `<div style="padding-top:6px"><a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer nofollow">Open on rule34.xxx</a></div>`;
- // First tags seed a new local search; the rest just display.
- $('vtags').innerHTML=(p.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join('');
- $('tagsec').style.display='';
- $('view').style.display='flex';
+ openStandalonePost(p);
 }
 
 window.addEventListener('scroll',()=>{
@@ -1757,7 +2007,7 @@ function initGifThumbs(){
 function watchGifThumbs(){
  initGifThumbs();
  if(!gifObserver) return;
- document.querySelectorAll('#grid img[data-gif="1"]:not([data-gif-watched])')
+ document.querySelectorAll('.grid img[data-gif="1"]:not([data-gif-watched])')
   .forEach(img=>{ img.dataset.gifWatched='1'; gifObserver.observe(img); });
 }
 

@@ -553,6 +553,11 @@ class H(BaseHTTPRequestHandler):
                         continue
                     pl = post_payload(con, r, favs, follows=fs)
                     if light:
+                        # Keep the gallery credit when trimming the full tag list.
+                        artists = [tag for tag, kind in zip(pl["tags"], pl["tagcats"])
+                                   if kind == "artist"]
+                        if artists:
+                            pl["artist"] = ", ".join(artists)
                         pl.pop("tags", None)
                         pl.pop("tagcats", None)
                         pl.pop("source", None)

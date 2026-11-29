@@ -1194,6 +1194,27 @@ function elsewhereLinks(tags,cats){
  return `<div class="xsec"><div class="xhdr">Find this artist elsewhere</div>${rows}</div>`;
 }
 
+
+/* Open an external URL reliably.
+ *
+ * window.open() from a click handler is a popup and is silently blocked in many
+ * mobile browsers and in-app webviews — the button appeared to do nothing. A
+ * real anchor with target="_blank" navigates without being treated as a popup.
+ */
+function openExternal(url){
+ try{
+  const a=document.createElement('a');
+  a.href=url; a.target='_blank'; a.rel='noopener noreferrer';
+  a.style.display='none';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(()=>{try{a.remove()}catch(e){}},0);
+ }catch(e){
+  // last resort: same-tab navigation always works
+  window.location.href=url;
+ }
+}
+
 function wireElsewhere(){
  document.querySelectorAll('#vlinks .xsite').forEach(a=>{
   a.onclick=ev=>{
@@ -1211,12 +1232,14 @@ function wireElsewhere(){
     run(true, true);
    }else if(site==='pawchive'){
     // PAWCHIVE-REDIRECT: their own creators page, filtered by the artist name.
-    window.open('https://pawchive.pw/artists?q='+encodeURIComponent(tag),
-                '_blank','noopener');
+    openExternal('https://pawchive.pw/artists?q='+encodeURIComponent(tag));
    }else{
-    // No local Pixiv artist index: open the real search there.
-    const u='https://www.pixiv.net/en/search?word='+encodeURIComponent(tag);
-    window.open(u,'_blank','noopener');
+    // PIXIV-ANCHOR: /en/search?word= returns 404 — that endpoint is gone. The
+    // working form is the tag artworks path, which 200s and redirects to the
+    // normalised tag page. No local artist index exists, so the user is sent to
+    // pixiv.net itself.
+    openExternal('https://www.pixiv.net/tags/'
+      + encodeURIComponent(tag) + '/artworks');
    }
   };
  });

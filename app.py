@@ -177,6 +177,17 @@ def post_payload(con, r, favs, big=False, follows=None):
 
 _PAGE_CACHE = {"mtime": 0, "html": ""}
 
+# Sites the UI can switch between. "danbo" is the local archive; "rule34" is a
+# remote booru. Both speak the same UI contract so the whole app runs unchanged
+# against either — the search box, filters, paging and viewer stay the same.
+SRC_SWITCH = {"danbo", "rule34"}
+
+
+def pick_source(p):
+    """Validate ?src=. Anything unknown falls back to the local archive."""
+    v = (p.get("src", ["danbo"])[0] or "danbo").strip().lower()
+    return v if v in SRC_SWITCH else "danbo"
+
 # ---------------------------------------------------------------------------
 # Follow-cover cache
 #
@@ -410,6 +421,18 @@ class H(BaseHTTPRequestHandler):
                     per = max(10, min(int(p.get("n", ["30"])[0] or 30), 100))
                 except ValueError:
                     per = 30
+                if pick_source(p) == "rule34":
+                    # Same response contract as the local search so the client
+                    # cannot tell the two apart, apart from the source field.
+                    t0 = time.time()
+                    if u.path == "/api/favs":
+                        return self._send(200, json.dumps(
+                            {"posts": [], "returned": 0, "total": 0,
+                             "source": "rule34", "favorites": True}))
+                    d = R34.search(query, page=page, limit=per, sort=sort)
+                    d["ms"] = round((time.time() - t0) * 1000, 1)
+                    return self._send(200, json.dumps(d))
+
                 t0 = time.time()
                 con = db()
                 favs = fav_ids(con)
@@ -593,6 +616,12 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"posts": [], "error": str(e), "ms": 0}))
 
         if u.path == "/api/suggest":
+            if pick_source(p) == "rule34":
+                try:
+                    return self._send(200, json.dumps(
+                        R34.suggest(p.get("q", [""])[0], limit=10)))
+                except Exception:
+                    return self._send(200, "[]")
             try:
                 rows = S.suggest(db(), p.get("q", [""])[0])
                 return self._send(200, json.dumps([

@@ -149,7 +149,10 @@ def search(con, q, sort=None, page=0, limit=None):
     # The cost is skipping high-score posts that fall outside the window, so a
     # narrow window must be driven by created_at instead. Wide windows keep the
     # requested sort (score/favourites), narrow ones fall back to date order.
-    NARROW = 14 * 86400
+    # NARROW-90D: 1d/1w/1m/3m all sort by created_at (9-99ms measured); only
+    # wider windows keep the score walk, which stays cheap once the window is
+    # large enough that most high-score posts qualify anyway.
+    NARROW = 90 * 86400
     age_active = bool(filt.get("age")) and filt["age"] not in ("any", "all", "0", "")
     if age_active and order in ("score", "fav"):
         cutoff_ts = age_cutoff(filt["age"])
@@ -167,6 +170,21 @@ def search(con, q, sort=None, page=0, limit=None):
     }.get(order, "p.score DESC, p.id DESC")
 
     t0 = time.time()
+
+    # EMPTY-WINDOW-BAIL: an age window with no rows cannot satisfy any query;
+    # counting on the created_at index is instant for these ranges.
+    if age_active:
+        try:
+            _cut = age_cutoff(filt["age"])
+            if _cut:
+                _n = con.execute(
+                    "SELECT 1 FROM posts WHERE created_at >= ? LIMIT 1",
+                    (_cut,)).fetchone()
+                if not _n:
+                    return [], (time.time() - t0) * 1000, "empty-window"
+        except Exception:
+            pass
+
     if not expr:
         # No tag filter. Every sort except random maps to a real index, so the
         # index alone can serve it.

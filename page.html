@@ -160,6 +160,10 @@ border-radius:50%;font-size:18px;cursor:pointer;display:none;z-index:15}
 /* Source switch: shows which world the app is pointed at */
 #srcbtn{font-size:12px;font-weight:600;letter-spacing:.02em;min-width:60px;text-align:center}
 #srcbtn.r34{background:#3a1f24;border-color:#6b2f38;color:#f0b7c0}
+
+/* video marker on a grid card */
+.vidbadge{position:absolute;left:6px;bottom:6px;background:#000a;color:#fff;
+ border-radius:6px;padding:1px 6px;font-size:11px;line-height:1.5;pointer-events:none}
 </style></head><body>
 
 <header id="hdr">
@@ -430,9 +434,12 @@ async function run(reset,noPush){
 function card(p){
  const a=document.createElement('a');
  a.className='card';
+ const _ex=(p.ext||'').toLowerCase();
+ const _isVid=(_ex==='mp4'||_ex==='webm');
  a.innerHTML=`<img loading="lazy" src="${imgUrl(p.thumb,p.id,'thumb')}" alt="">
   <div class="sc">▲${p.score}</div>
   <div class="badge">${esc((p.rating||'g').toUpperCase())} · #${p.id}</div>
+  ${_isVid?'<div class="vidbadge">▶</div>':''}
   <button class="heart${p.fav?' on':''}" data-id="${p.id}" title="favourite">♥</button>`;
  a.querySelector('img').addEventListener('click',()=>openView(p.id));
  a.querySelector('.heart').addEventListener('click',ev=>{

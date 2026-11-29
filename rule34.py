@@ -15,6 +15,7 @@ No crawling and no local storage: this is a search pass-through.
 
 import json
 import os
+import time
 import urllib.parse
 import urllib.request
 
@@ -42,6 +43,184 @@ SORTS = {
 
 class Rule34Error(RuntimeError):
     pass
+
+
+# rule34 tag types -> this app's category names (same vocabulary as Danbooru).
+# 0 general, 1 artist, 3 copyright, 4 character, 5 meta.
+TAG_TYPES = {0: "general", 1: "artist", 3: "copyright", 4: "character",
+             5: "meta", 6: "deprecated"}
+
+_CAT_CACHE = {}
+_CAT_TIMES = []
+_BULK_DONE = {"at": 0, "next_pid": 0}
+_BULK_TTL = 1800
+_CAT_PER_MIN = 12   # sub-budget; the API allows 60/min overall
+_MAX_TAG_LOOKUPS = 2  # per search: the query tag plus one wildcard
+_CAT_ORDER = ["artist", "copyright", "character", "meta", "general"]
+
+
+# Words that are almost never artists. Anything in here is looked up last, so the
+# budget goes to names that plausibly ARE artists/copyrights/characters.
+_COMMON_GENERAL = {
+    "1girl", "1boy", "2girls", "2boys", "3girls", "multiple_girls",
+    "multiple_boys", "solo", "solo_focus", "female", "male", "duo",
+    "absurdres", "highres", "commentary", "commentary_request", "translation_request",
+    "blue_eyes", "red_eyes", "green_eyes", "brown_eyes", "yellow_eyes",
+    "purple_eyes", "grey_eyes", "orange_eyes", "heterochromia",
+    "blonde_hair", "brown_hair", "black_hair", "white_hair", "red_hair",
+    "blue_hair", "pink_hair", "purple_hair", "green_hair", "grey_hair",
+    "silver_hair", "orange_hair", "multicolored_hair", "gradient_hair",
+    "long_hair", "short_hair", "medium_hair", "twintails", "ponytail",
+    "braid", "bangs", "ahoge", "hair_ornament", "hairband", "hairclip",
+    "large_breasts", "small_breasts", "medium_breasts", "huge_breasts",
+    "flat_chest", "cleavage", "nipples", "pussy", "penis", "cum",
+    "spread_legs", "lying", "standing", "sitting", "kneeling",
+    "looking_at_viewer", "looking_away", "looking_back", "smile", "blush",
+    "open_mouth", "closed_mouth", "parted_lips", "tongue", "teeth",
+    "simple_background", "white_background", "transparent_background",
+    "clothes", "nude", "naked", "dress", "skirt", "shirt", "panties",
+    "thighhighs", "pantyhose", "gloves", "boots", "jewelry", "earrings",
+    "video", "animated", "sound", "webm", "mp4",
+}
+
+
+def _bulk_load(pages=3, timeout=20):
+    """Fill _CAT_CACHE from bulk tag pages. Cheap: ~1000 tags per request.
+
+    Returns True if every page succeeded.
+    """
+    import re as _re
+    if _BULK_DONE["at"] and (time.time() - _BULK_DONE["at"]) < _BULK_TTL:
+        return True
+    k, u = _creds()
+    ok = True
+    for pg in range(pages):
+        pid = _BULK_DONE["next_pid"] + pg
+        q = urllib.parse.urlencode([
+            ("page", "dapi"), ("s", "tag"), ("q", "index"),
+            ("limit", 1000), ("pid", pid),
+            ("api_key", k), ("user_id", u)])
+        try:
+            req = urllib.request.Request(BASE + "?" + q,
+                                         headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                text = r.read().decode("utf-8", "replace")
+        except Exception:
+            ok = False
+            break
+        found = 0
+        for m in _re.finditer(
+                r'<tag type="(\d+)"[^>]*count="(\d+)"[^>]*name="([^"]+)"', text):
+            _CAT_CACHE[m.group(3)] = TAG_TYPES.get(int(m.group(1)), "general")
+            found += 1
+        if not found:
+            break
+    if ok:
+        _BULK_DONE["at"] = time.time()
+    return ok
+
+
+def _worth_lookup(name):
+    """True when a category lookup could plausibly return something other than
+    general. Avoids burning the rate-limit budget on anatomy/pose tags."""
+    low = name.lower()
+    if low in _COMMON_GENERAL:
+        return False
+    if low.isdigit():
+        return False
+    # a leading digit run is a year/count, not a name
+    if low[:1].isdigit():
+        return False
+    # pure general vocabulary is multiword with underscores AND very common;
+    # identity tags are usually one unusual token or a disambiguated name.
+    return True
+
+
+def _identity_score(name):
+    """Lower sorts first. Rough likelihood of being an artist/copyright tag."""
+    low = name.lower()
+    score = 0
+    if low in _COMMON_GENERAL:
+        score += 100
+    if "_" in name:
+        score += 20          # general tags are usually multiword
+    if "(" in name or ")" in name:
+        score += 10          # disambiguated: often characters, worth asking
+    score -= min(len(name), 20) // 4   # unusual short tokens: artist-ish
+    return score
+
+
+def _rl_allow():
+    """Token bucket for the tag endpoint.
+
+    The API allows 60 requests/minute ACROSS ALL endpoints. Category lookups are
+    a display nicety, so they are kept on a strict sub-budget (12/minute) that
+    always leaves room for the searches themselves. Exceeding it just means more
+    tags render as 'general' until the window slides.
+    """
+    now = time.time()
+    cutoff = now - 60
+    while _CAT_TIMES and _CAT_TIMES[0] < cutoff:
+        _CAT_TIMES.pop(0)
+    if len(_CAT_TIMES) >= _CAT_PER_MIN:
+        return False
+    _CAT_TIMES.append(now)
+    return True
+
+
+def tag_categories(names, timeout=15, hints=None):
+    """Category per tag name. Unknown tags fall back to general.
+
+    Cached for the process lifetime: categories never change and a page repeats
+    many tags. Lookups are rate-limited so this can never starve search.
+    """
+    import re as _re
+    # QUERY-HINT: the searched tags are the strongest identity signal available,
+    # so they are resolved first and unconditionally.
+    hinted = [h for h in (hints or []) if h and h not in _CAT_CACHE]
+    cand = [n for n in dict.fromkeys(names)
+            if n and n not in _CAT_CACHE and _worth_lookup(n)]
+    if cand or hinted:
+        _bulk_load()
+    # keep the query tags at the front of the work list
+    ordered = [h for h in hinted if h not in _CAT_CACHE]
+    ordered += [n for n in cand if n not in _CAT_CACHE and n not in ordered]
+    cand = ordered
+
+    # Query tags first, then the rest by heuristic. Sorting the whole list here
+    # would bury the query tag (it scored below common words like 'straight'),
+    # spending the single lookup on the wrong tag.
+    cand = ordered + sorted(
+        [n for n in cand if n not in ordered], key=_identity_score)
+
+    for name in cand[:_MAX_TAG_LOOKUPS]:
+        if not _rl_allow():
+            break
+        k, u = _creds()
+        q = urllib.parse.urlencode([
+            ("page", "dapi"), ("s", "tag"), ("q", "index"),
+            ("limit", 1), ("name", name),
+            ("api_key", k), ("user_id", u)])
+        try:
+            req = urllib.request.Request(BASE + "?" + q,
+                                         headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                text = r.read().decode("utf-8", "replace")
+            m = _re.search(r'<tag type="(\d+)"[^>]*name="([^"]+)"', text)
+            _CAT_CACHE[name] = (TAG_TYPES.get(int(m.group(1)), "general")
+                                if m else "general")
+        except Exception:
+            # Includes 429. Do not cache a guess; a later search retries.
+            break
+    return {n: _CAT_CACHE.get(n, "general") for n in names}
+
+
+def order_tags(tags, cats):
+    """Sort tags the way the Danbooru viewer does, keeping the rest stable."""
+    rank = {c: i for i, c in enumerate(_CAT_ORDER)}
+    idx = {t: i for i, t in enumerate(tags)}
+    return sorted(tags, key=lambda t: (rank.get(cats.get(t), len(_CAT_ORDER)),
+                                       idx[t]))
 
 
 def _creds():
@@ -84,6 +263,21 @@ def search(tags, page=0, limit=42, sort="", timeout=25):
         raise Rule34Error("unexpected response type")
 
     posts = [x for x in (_post(r) for r in data) if x]
+
+    # one batched lookup for every tag on this page, then order each post's
+    # tags the way the Danbooru side displays them
+    all_tags = [t for x in posts for t in x["tags"]]
+    if all_tags:
+        hints = [w for w in (tags or "").split()
+                 if w and ":" not in w and not w.startswith("-")]
+        cats = tag_categories(list(dict.fromkeys(all_tags)), hints=hints)
+        for x in posts:
+            x["tagcats"] = [cats.get(t, "general") for t in x["tags"]]
+            ordered = order_tags(x["tags"], {t: cats.get(t, "general")
+                                             for t in x["tags"]})
+            x["tags"] = ordered
+            x["tagcats"] = [cats.get(t, "general") for t in ordered]
+
     return {"posts": posts, "returned": len(posts), "total": None,
             "page": p, "source": "rule34"}
 

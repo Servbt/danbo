@@ -836,6 +836,8 @@ class H(BaseHTTPRequestHandler):
             # pximg is hotlink-protected: without this Referer it returns 403.
             referer = "https://www.pixiv.net/"
         elif (url.startswith("https://api-cdn.rule34.xxx/")
+              # videos live on a separate host; without it every mp4 was a 400
+              or url.startswith("https://api-cdn-mp4.rule34.xxx/")
               or url.startswith("https://wimg.rule34.xxx/")
               or url.startswith("https://us.rule34.xxx/")):
             # rule34's CDN serves without a Referer.

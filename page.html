@@ -894,11 +894,18 @@ async function openView(id,ctx){
  activeCtx=ctx||'_main';
  viewPosts[activeCtx]=list;
  posts=list;curIdx=i;
- renderView();loadRecs(id);
+ // openView remote guard: remote favourites come back as full payloads from
+ // their own table. Recommendations and hydration are local-only operations
+ // keyed on a local post id, so neither may run for them.
+ const _isRemote = isRemotePost(posts[curIdx]) || posts[curIdx].remote === true;
+ renderView();
+ if(!_isRemote) loadRecs(id);
  // opening a post is Back-able: Back closes the viewer, not the site
  navPush({open:id, ctx:activeCtx});
- // Grid payloads are light (no tags) — hydrate before the tag section can paint
- await hydratePost(posts[curIdx]);
+ if(!_isRemote){
+  // Grid payloads are light (no tags) — hydrate before the tag section can paint
+  await hydratePost(posts[curIdx]);
+ }
  renderView();
 }
 /* Stage the main media: <video> for mp4/webm/gif-video posts, <img> otherwise.

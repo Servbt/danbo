@@ -461,14 +461,13 @@ class H(BaseHTTPRequestHandler):
                     per = max(10, min(int(p.get("n", ["30"])[0] or 30), 100))
                 except ValueError:
                     per = 30
-                if pick_source(p) == "rule34":
+                # Favourites are a local concept with a merged store, so they are
+                # served identically whichever world the search is pointed at.
+                # Only /api/search is delegated to rule34.
+                if pick_source(p) == "rule34" and u.path != "/api/favs":
                     # Same response contract as the local search so the client
                     # cannot tell the two apart, apart from the source field.
                     t0 = time.time()
-                    if u.path == "/api/favs":
-                        return self._send(200, json.dumps(
-                            {"posts": [], "returned": 0, "total": 0,
-                             "source": "rule34", "favorites": True}))
                     d = R34.search(query, page=page, limit=per, sort=sort)
                     d["ms"] = round((time.time() - t0) * 1000, 1)
                     return self._send(200, json.dumps(d))
@@ -498,6 +497,12 @@ class H(BaseHTTPRequestHandler):
                 light = p.get("light", ["1"])[0] != "0"
                 payload = []
                 for r in rows:
+                    if r and r[0] == "__remote__":
+                        pl = dict(r[1])
+                        pl["fav"] = True
+                        pl["remote"] = True
+                        payload.append(pl)
+                        continue
                     pl = post_payload(con, r, favs, follows=fs)
                     if light:
                         pl.pop("tags", None)
@@ -675,30 +680,83 @@ class H(BaseHTTPRequestHandler):
         return self._send(404, json.dumps({"error": "not found"}))
 
     def _fav_rows(self, con, query, page, per):
-        """Favourites, newest-favourited first, optionally narrowed by a tag query."""
+        """Favourites, newest-favourited first, optionally narrowed by a tag query.
+
+        MERGE-REMOTE-FAVS: two stores feed this list. Local favourites are ids in
+        `favorites` resolved against `posts`; remote favourites are already-full
+        JSON rows in `remote_favorites`. They are interleaved by favourited time
+        so the list reads newest-first regardless of source, then paged together.
+        """
+        tries = {}
         try:
-            ids = [r[0] for r in con.execute(
-                "SELECT post_id FROM favorites ORDER BY created_at DESC")]
+            for r in con.execute("SELECT post_id, created_at FROM favorites"):
+                tries[r[0]] = r[1] or 0
         except Exception:
-            return [], 0
+            tries = {}
+
+        remote = []
+        try:
+            for r in con.execute(
+                    "SELECT uid, created_at, payload FROM remote_favorites"):
+                remote.append((r[0], r[1] or 0, r[2]))
+        except Exception:
+            remote = []
+
         tags, neg, filt = S.parse_query(query)
         expr = S.fts_expr(tags, neg)
-        matched = []
-        for pid in ids:
+        wanted = [t.lower() for t in tags]
+
+        # --- local matches -------------------------------------------------
+        local_hits = []
+        for pid, ts in tries.items():
             if expr:
                 ok = con.execute(
                     "SELECT 1 FROM posts_fts WHERE rowid=? AND posts_fts MATCH ?",
                     (pid, expr)).fetchone()
                 if not ok:
                     continue
-            matched.append(pid)
-        total = len(matched)
-        window = matched[page * per:(page + 1) * per]
+            local_hits.append((pid, ts, "local"))
+
+        # --- remote matches ------------------------------------------------
+        remote_hits = []
+        for uid, ts, payload in remote:
+            if wanted:
+                try:
+                    pj = json.loads(payload or "{}")
+                except Exception:
+                    pj = {}
+                have = [str(t).lower() for t in (pj.get("tags") or [])]
+                blob = " ".join(have)
+                if not all(w in blob for w in wanted):
+                    continue
+            remote_hits.append((uid, ts, payload))
+
+        merged = [(ts, "local", pid) for pid, ts, _ in local_hits]
+        merged += [(ts, "remote", (uid, payload)) for uid, ts, payload in remote_hits]
+        merged.sort(key=lambda x: x[0], reverse=True)
+
+        total = len(merged)
+        window = merged[page * per:(page + 1) * per]
+
         rows = []
-        for pid in window:
-            r = con.execute(f"SELECT {S.COLS} FROM posts p WHERE p.id=?", (pid,)).fetchone()
-            if r:
-                rows.append(r)
+        for _ts, kind, item in window:
+            if kind == "local":
+                r = con.execute(f"SELECT {S.COLS} FROM posts p WHERE p.id=?", (item,)).fetchone()
+                if r:
+                    rows.append(r)
+            else:
+                uid, payload = item
+                try:
+                    pj = json.loads(payload or "{}")
+                except Exception:
+                    pj = {}
+                # uid is authoritative: it is the primary key and what deletion
+                # matches on. A payload id that disagrees would make the row
+                # impossible to remove from the UI.
+                pj["id"] = uid
+                # A sentinel row shape the caller recognises: remote favourites
+                # are already payloads, not database rows to be expanded.
+                rows.append(("__remote__", pj))
         return rows, total
 
     def _img(self, url, kind, pid, rng=None):

@@ -276,8 +276,27 @@ def search(tags, page=0, limit=42, sort="", timeout=25):
         "api_key": k, "user_id": u,
     }, safe="")
     req = urllib.request.Request(BASE + "?" + q, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        raw = r.read()
+
+    # RETRY-EMPTY: throttling shows up as an empty body, not an HTTP error.
+    raw = b""
+    last_err = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = r.read()
+        except Exception as e:
+            last_err = e
+            raw = b""
+        if raw.strip():
+            break
+        # back off before trying again; rule34's limit is per minute
+        time.sleep(1.2 * (attempt + 1))
+
+    if not raw.strip():
+        raise Rule34Error(
+            "rule34 returned an empty response (rate limited — wait a moment "
+            "and try again)" if last_err is None else
+            f"rule34 request failed: {last_err}")
 
     try:
         data = json.loads(raw)
@@ -285,7 +304,7 @@ def search(tags, page=0, limit=42, sort="", timeout=25):
         # A keyed endpoint returning non-JSON is a block page or an error
         # string; never treat it as "no results".
         head = raw[:120].decode("utf-8", "replace")
-        raise Rule34Error("non-JSON response: " + head)
+        raise Rule34Error("unexpected response from rule34: " + head)
 
     if isinstance(data, dict):
         raise Rule34Error(str(data.get("error") or "unexpected response"))

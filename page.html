@@ -417,8 +417,19 @@ async function run(reset,noPush){
    d=await api(`${base}?q=${encodeURIComponent(q0)}&sort=${sortEl.value}&page=${requestedPage}&n=${n}&src=${src}${extra}`);
    if(d && !d.error) cache.set(ck,d);
   }
-  if(!d){meta.textContent='error: no response';return}
-  if(d.error){meta.textContent='error: '+d.error;return}
+  if(!d || d.error){
+   const why = (d && d.error) ? d.error : 'no response';
+   meta.textContent = 'error: ' + why;
+   /* ERROR-CLEARS: on a failed first page the grid used to keep showing the
+      previous results while displaying an error, which read as the filter
+      having done nothing. Clear it so the screen matches the message. */
+   if(reset){
+    posts=[]; ids.clear(); g.innerHTML='';
+    empty.style.display='block';
+    empty.textContent='Could not load: ' + why;
+   }
+   return;
+  }
   // The request succeeded. For a scroll load, the NEXT load must ask for the
   // following page — so advance the counter here, now that requestedPage has
   // been used for the cache key and the request itself.

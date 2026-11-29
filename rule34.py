@@ -33,8 +33,11 @@ MAX_PAGE = 500
 # (random) are left off, which returns its own default order.
 SORTS = {
     "score": "sort:score:desc",
-    "date": "sort:date:desc",
-    "date_asc": "sort:date:asc",
+    # TIME-SORT: rule34 silently ignores sort:date and sort:change — both
+    # directions return the same unordered set. The working field is
+    # sort:updated, which orders by the post's change (upload) timestamp.
+    "date": "sort:updated:desc",
+    "date_asc": "sort:updated:asc",
     "id": "sort:id:desc",
     "old": "sort:id:asc",
     "fav": "sort:score:desc",

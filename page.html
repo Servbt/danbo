@@ -215,17 +215,8 @@ body[data-src-theme="rule34"] select{border-color:var(--edge)}
    <option value="fav">Most favourited</option>
    <option value="random">Random</option>
   </select>
-  <label id="noaiwrap" title="hide AI-generated posts"
-   style="display:none;align-items:center;gap:5px;font-size:12.5px;color:var(--dim);cursor:pointer">
-   <input id="noai" type="checkbox" style="margin:0">no AI</label>
-  <select id="range" title="time range" style="display:none">
-   <option value="">Any time</option>
-   <option value="24h">Last 24 hours</option>
-   <option value="1w">Last week</option>
-   <option value="1m">Last month</option>
-   <option value="3m">Last 3 months</option>
-   <option value="1y">Last year</option>
-  </select>
+  <button id="noai" type="button" class="viewbtn" title="hide AI-generated posts"
+   aria-pressed="false" style="display:none;font-size:12.5px;padding:9px 12px">no AI</button>
   <select id="rating" title="rating">
    <option value="">Any rating</option><option value="g">General</option>
    <option value="s">Sensitive</option><option value="q">Questionable</option>
@@ -348,7 +339,7 @@ const K=TOK?'&k='+encodeURIComponent(TOK):'';
 let posts=[],page=0,loading=false,viewMode='search',curIdx=-1,favSet=new Set();
 // Which world the whole app is pointed at. Persisted so a refresh keeps it.
 // Everything else (search, filters, paging, viewer) is shared code.
-let noAI=false, timeRange='';
+let noAI=false;
 let src=(function(){try{return localStorage.getItem('danbo-src')||'danbo'}catch(e){return 'danbo'}})();
 // set when a page returned no NEW rows, so scrolling stops hammering the API
 let atEnd=false;
@@ -415,12 +406,14 @@ async function run(reset,noPush){
   // failure never skips a page — but use this value for BOTH the cache key and
   // the request, which is what was previously going out of step.
   const requestedPage=reset?0:page;
-  const ck=[src,viewMode,q0,sortEl.value,n,requestedPage,noAI,timeRange].join('|');
+  const ck=[src,viewMode,q0,sortEl.value,n,requestedPage,noAI,ageEl.value].join('|');
   let d=cache.get(ck);
   if(!d){
    const base=viewMode==='favs'?'/api/favs':'/api/search';
+   // the time window comes from the shared #age control; rule34 maps its
+   // 1d/1w/1m/3m/1y values onto its own modified-time filter
    const extra=(src==='rule34')
-     ? `&noai=${noAI?1:0}&range=${encodeURIComponent(timeRange)}` : '';
+     ? `&noai=${noAI?1:0}&range=${encodeURIComponent(ageEl.value||'')}` : '';
    d=await api(`${base}?q=${encodeURIComponent(q0)}&sort=${sortEl.value}&page=${requestedPage}&n=${n}&src=${src}${extra}`);
    if(d && !d.error) cache.set(ck,d);
   }
@@ -916,9 +909,8 @@ function applySrc(){
  });
  const fs=$('followsec'); if(fs) fs.style.display = hideRemote ? 'none' : (follows.length?'block':'none');
  if(hideRemote && viewMode==='favs'){viewMode='search';favbtn.classList.remove('on')}
- const _noai=$('noaiwrap'), _rng=$('range');
- if(_noai)_noai.style.display = hideRemote ? 'flex' : 'none';
- if(_rng)_rng.style.display = hideRemote ? '' : 'none';
+ const _noai=$('noai');
+ if(_noai)_noai.style.display = hideRemote ? '' : 'none';
  $('exploresub').textContent = hideRemote
    ? 'rule34.xxx — remote booru'
    : 'Popular across the local archive';
@@ -941,9 +933,16 @@ $('navsrc').addEventListener('click',async ()=>{
   (rf&&rf.favs||[]).forEach(f=>remoteFavSet.add(f.uid));
  }catch(e){}
 });
-/* RANGE-UI: rule34-only filters */
-$('noai').addEventListener('change',()=>{noAI=$('noai').checked;run(true)});
-$('range').addEventListener('change',()=>{timeRange=$('range').value;run(true)});
+/* one time control for both worlds; the AI toggle is rule34-only */
+$('noai').addEventListener('click',()=>{
+ noAI=!noAI;
+ $('noai').classList.toggle('on',noAI);
+ $('noai').setAttribute('aria-pressed',noAI?'true':'false');
+ $('noai').style.background = noAI ? 'var(--acc)' : '';
+ $('noai').style.color = noAI ? '#101613' : '';
+ $('noai').style.borderColor = noAI ? 'var(--acc)' : '';
+ run(true);
+});
 sortEl.addEventListener('change',()=>run(true));
 ratingEl.addEventListener('change',()=>run(true));
 ageEl.addEventListener('change',()=>run(true));

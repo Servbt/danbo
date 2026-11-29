@@ -378,6 +378,9 @@ def _post(r):
 # AI filtering is exact and server-side: -ai_generated took a 100-post sample
 # with 53 AI matches down to zero, so it is a query tag, not a client-side guess.
 RANGES = {
+    # 1d is the value the shared #age control sends (Danbooru's age:1d);
+    # 24h is kept as an alias.
+    "1d": 86400,
     "24h": 86400,
     "1w": 7 * 86400,
     "1m": 30 * 86400,

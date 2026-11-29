@@ -120,6 +120,25 @@ def _bulk_load(pages=3, timeout=20):
     return ok
 
 
+# Media-type tags. These describe the FILE, not the picture, which is what
+# Danbooru's meta category covers; rule34 lumps them in with general.
+_MEDIA_TAGS = {
+    "animated", "video", "sound", "audio", "webm", "mp4", "gif", "flash",
+    "2d_animation", "3d_animation", "animated_gif", "sound_effects",
+    "no_sound", "silent", "loop", "highres", "absurdres", "lowres",
+    "transparent_background", "commentary", "commentary_request",
+    "translation_request", "english_commentary", "japanese_commentary",
+    "artist_logo", "artist_name", "watermark", "oeis", "restricted_palette",
+}
+
+
+def media_as_meta(name, cat):
+    """Reclassify file/format tags as meta, matching the Danbooru side."""
+    if cat == "general" and name.lower() in _MEDIA_TAGS:
+        return "meta"
+    return cat
+
+
 def _worth_lookup(name):
     """True when a category lookup could plausibly return something other than
     general. Avoids burning the rate-limit budget on anatomy/pose tags."""
@@ -264,19 +283,17 @@ def search(tags, page=0, limit=42, sort="", timeout=25):
 
     posts = [x for x in (_post(r) for r in data) if x]
 
-    # one batched lookup for every tag on this page, then order each post's
-    # tags the way the Danbooru side displays them
+    # VIEWER-SORTS: attach categories only. The client orders tags with one
+    # ORDER map for both sources, so sorting here would apply a second, different
+    # ordering and make rule34 general tags diverge from Danbooru's.
     all_tags = [t for x in posts for t in x["tags"]]
     if all_tags:
         hints = [w for w in (tags or "").split()
                  if w and ":" not in w and not w.startswith("-")]
         cats = tag_categories(list(dict.fromkeys(all_tags)), hints=hints)
         for x in posts:
-            x["tagcats"] = [cats.get(t, "general") for t in x["tags"]]
-            ordered = order_tags(x["tags"], {t: cats.get(t, "general")
-                                             for t in x["tags"]})
-            x["tags"] = ordered
-            x["tagcats"] = [cats.get(t, "general") for t in ordered]
+            x["tagcats"] = [media_as_meta(t, cats.get(t, "general"))
+                            for t in x["tags"]]
 
     return {"posts": posts, "returned": len(posts), "total": None,
             "page": p, "source": "rule34"}

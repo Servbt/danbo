@@ -847,8 +847,8 @@ function showTab(t,noPush){
    viewMode='search';
    favbtn.classList.remove('on');
    if(q.value){q.value=''}
-   if(ratingEl)ratingEl.value='';
-   if(ageEl)ageEl.value='';
+   // filters are deliberate choices: keep rating and time range, only the
+   // free-text query is cleared
    ac.style.display='none';
    run(true, noPush===true);
   }

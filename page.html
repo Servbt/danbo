@@ -1146,11 +1146,15 @@ function wireElsewhere(){
    ev.preventDefault();
    const site=a.dataset.site, tag=a.dataset.tag;
    if(site==='rule34'){
-    r34Q=tag; 
+    // rule34 is a source switch now, not a tab: flip the world, then search
+    // the artist tag through the normal path.
     closeView('noHistory');
-    showTab('rule34', true);
-    if($('r34q'))$('r34q').value=tag;
-    r34Run(true);
+    setSrc('rule34', true);       // quiet: we start the search ourselves
+    showTab('home', true);
+    q.value = tag;
+    ac.style.display = 'none';
+    posts=[]; ids.clear();
+    run(true, true);
    }else{
     // No local Pixiv artist index: open the real search there.
     const u='https://www.pixiv.net/en/search?word='+encodeURIComponent(tag);

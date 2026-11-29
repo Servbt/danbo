@@ -19,6 +19,8 @@ import time
 import urllib.parse
 import urllib.request
 
+import r34tagcache as TC
+
 BASE = "https://api.rule34.xxx/index.php"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36"
 
@@ -292,16 +294,21 @@ def search(tags, page=0, limit=42, sort="", timeout=25):
     # VIEWER-SORTS: attach categories only. The client orders tags with one
     # ORDER map for both sources, so sorting here would apply a second, different
     # ordering and make rule34 general tags diverge from Danbooru's.
+    # USE-TAGCACHE: categories come from the persistent local cache, which is
+    # filled by a background harvester and targeted gap-fills. This replaces
+    # guessing a handful of tags per request, which left most identity tags as
+    # 'general' and made artist/character grouping look broken.
     all_tags = [t for x in posts for t in x["tags"]]
     if all_tags:
-        hints = [w for w in (tags or "").split()
-                 if w and ":" not in w and not w.startswith("-")]
-        # A single-post fetch (the viewer hydrating a post) has no query tag to
-        # hint with, and needs more of its tags classified to group them
-        # sensibly, so it gets a larger budget than an inline search page.
-        single = (limit <= 1)
-        cats = tag_categories(list(dict.fromkeys(all_tags)), hints=hints,
-                              budget=(6 if single else None))
+        uniq = list(dict.fromkeys(all_tags))
+        single = (limit <= 1)          # one post (the viewer hydrating it)
+        try:
+            if single:
+                cats = TC.resolve(uniq, max_lookups=14)
+            else:
+                cats = TC.resolve(uniq, max_lookups=8)
+        except Exception:
+            cats = TC.lookup(uniq)
         for x in posts:
             x["tagcats"] = [media_as_meta(t, cats.get(t, "general"))
                             for t in x["tags"]]

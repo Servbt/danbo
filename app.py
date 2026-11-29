@@ -19,6 +19,7 @@ import search as S
 import pixiv as PIX
 import pixivfeed as PXF
 import rule34 as R34
+import r34tagcache as TC
 import recommend as R
 import mediacache as MC
 
@@ -940,6 +941,13 @@ def main():
         start_cover_worker()
     except Exception as e:
         print("cover worker failed:", e, flush=True)
+    try:
+        # Fill the rule34 tag-category cache slowly in the background. Post views
+        # then resolve artist/character from SQLite instead of spending API calls.
+        TC.ensure_table()
+        TC.start_worker(max_pages=40)
+    except Exception as e:
+        print("tagcat worker failed:", e, flush=True)
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     srv.daemon_threads = True
     print(f"danbo on http://127.0.0.1:{PORT}  db={DB}  token={'set' if TOKEN else 'none'}", flush=True)

@@ -481,8 +481,10 @@ function card(p){
  const _ex=(p.ext||'').toLowerCase();
  const _isVid=(_ex==='mp4'||_ex==='webm');
  a.innerHTML=`<img loading="lazy" src="${imgUrl(p.thumb,p.id,'thumb')}" alt="">
-  <div class="sc">▲${p.score}</div>
-  <div class="badge">${esc((p.rating||'g').toUpperCase())} · #${p.id}</div>
+  ${p.source==='pawchive'
+    ? `<div class="badge">${esc((p.service||'pawchive').toUpperCase())}${p.pages>1?' · '+p.pages+' files':''}</div>`
+    : `<div class="sc">▲${p.score}</div>
+  <div class="badge">${esc((p.rating||'g').toUpperCase())} · #${p.id}</div>`}
   ${_isVid?'<div class="vidbadge">▶</div>':''}
   <button class="heart${p.fav?' on':''}" data-id="${p.id}" title="favourite">♥</button>`;
  a.querySelector('img').addEventListener('click',()=>openView(p.id));
@@ -1184,6 +1186,9 @@ function elsewhereLinks(tags,cats){
   btns.push(`<a class="xsite" data-site="rule34" data-tag="${esc(t)}" href="#" role="button">Rule34</a>`);
   // Pixiv: keyword search for the plain name, opened on pixiv.net.
   btns.push(`<a class="xsite" data-site="pixiv" data-tag="${esc(first)}" href="#" role="button">Pixiv</a>`);
+  // Pawchive archives FurAffinity/Patreon creators; it resolves the name to a
+  // creator id server-side rather than taking tags.
+  btns.push(`<a class="xsite" data-site="pawchive" data-tag="${esc(first)}" href="#" role="button">Pawchive</a>`);
   return `<div class="xrow"><span class="xname">${esc(first)}</span>${btns.join('')}</div>`;
  }).join('');
  return `<div class="xsec"><div class="xhdr">Find this artist elsewhere</div>${rows}</div>`;
@@ -1204,6 +1209,9 @@ function wireElsewhere(){
     ac.style.display = 'none';
     posts=[]; ids.clear();
     run(true, true);
+   }else if(site==='pawchive'){
+    // Show the creator's work inside Danbo, like the Rule34 button does.
+    pawchiveArtist(tag);
    }else{
     // No local Pixiv artist index: open the real search there.
     const u='https://www.pixiv.net/en/search?word='+encodeURIComponent(tag);
@@ -1685,6 +1693,50 @@ async function pxfLoad(force){
   grid.innerHTML='';empty.style.display='block';empty.textContent='error: '+e.message;
  }finally{
   busy(-1);pxfBusy=false;
+ }
+}
+
+
+/* ---------------- Pawchive creator view ----------------
+ * Pawchive has no tags, only creators and their posts, so an artist name is
+ * resolved to a creator and their recent work is shown. Requests are throttled
+ * server-side to their stated 1/second, so this is a deliberate button action,
+ * never a scroll path.
+ */
+let pwBusy=false;
+
+async function pawchiveArtist(name){
+ if(pwBusy) return;
+ pwBusy=true;
+ busy(1);
+ try{
+  const d = await api('/api/pawchive?q='+encodeURIComponent(name)+'&n=24');
+  const posts_ = d.posts || [];
+  closeView('noHistory');
+  showTab('home', true);
+  if(!posts_.length){
+   meta.textContent = 'Pawchive: no creator or posts found for "'+name+'"';
+   posts=[]; ids.clear(); g.innerHTML='';
+   empty.style.display='block';
+   empty.textContent='No Pawchive results for '+name+'.';
+   pwBusy=false; busy(-1);
+   return;
+  }
+  // Load into the main grid so the usual viewer, strip and paging work.
+  posts = posts_.slice();
+  ids.clear();
+  posts.forEach(p=>ids.add(p.id));
+  g.innerHTML='';
+  posts.forEach(p=>g.appendChild(card(p)));
+  empty.style.display='none';
+  viewMode='search';
+  curIdx=-1;
+  const c = d.creator || {};
+  meta.textContent = 'Pawchive · '+(c.name||name)+' · '+posts.length+' posts';
+ }catch(e){
+  meta.textContent='Pawchive error: '+e.message;
+ }finally{
+  pwBusy=false; busy(-1);
  }
 }
 

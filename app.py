@@ -618,7 +618,15 @@ class H(BaseHTTPRequestHandler):
         # ---- recommendations: computed only when a post is opened ----
         if u.path == "/api/recs":
             try:
-                pid = int(p.get("id", ["0"])[0])
+                raw = p.get("id", ["0"])[0]
+                # Recommendations are computed from local tag affinity by post id.
+                # A remote id cannot be looked up that way; answer with an empty
+                # set and a reason rather than raising int().
+                if not raw.lstrip("-").isdigit():
+                    return self._send(200, json.dumps(
+                        {"posts": [], "ms": 0,
+                         "error": "related is only available for local posts"}))
+                pid = int(raw)
                 con = db()
                 r = con.execute(f"SELECT {S.COLS} FROM posts p WHERE p.id=?", (pid,)).fetchone()
                 if not r:

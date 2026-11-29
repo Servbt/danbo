@@ -1165,8 +1165,14 @@ function isRemotePost(p){ return !!(p && p.source && p.source!=='danbooru') }
 function buildStrip(){
  strip.innerHTML=posts.map((p,i)=>`<img data-i="${i}" class="${i===curIdx?'cur':''}"
   src="${imgUrl(p.thumb,p.id,'thumb')}" alt="">`).join('');
- strip.querySelectorAll('img').forEach(im=>im.addEventListener('click',()=>{
-  curIdx=+im.dataset.i;renderView();loadRecs(posts[curIdx].id);
+ strip.querySelectorAll('img').forEach(im=>im.addEventListener('click',async()=>{
+  curIdx=+im.dataset.i;
+  renderView();
+  loadRecs(posts[curIdx].id);
+  // paint immediately, then fill in tags for the newly-current post
+  const p=posts[curIdx];
+  await hydratePost(p);
+  if(posts[curIdx]===p) renderView();
  }));
  const cur=strip.querySelector('img.cur');
  if(cur)cur.scrollIntoView({block:'nearest',inline:'center'});
@@ -1176,6 +1182,12 @@ let recCache=new Map();
 async function loadRecs(id){
  const row=$('recrow'),head=$('rechtml');
  head.textContent='Related';
+ // Related is computed from the local archive by post id. A remote id cannot be
+ // looked up that way, so say so instead of rendering an error or hanging.
+ if(String(id).startsWith('r34') || String(id).startsWith('px')){
+  row.innerHTML='<div class="sub" style="padding:6px 0">Related is only available for local archive posts.</div>';
+  return;
+ }
  row.innerHTML='<div class="sub" style="padding:6px 0">finding related…</div>';
  let d=recCache.get(id);
  if(!d){d=await api('/api/recs?id='+id);recCache.set(id,d)}

@@ -102,7 +102,7 @@ def lookup(names):
 # TARGETED: bulk pages are id-ordered and will not contain a given post's tags.
 # Fill the specific gaps the UI asked for, bounded per call and rate-limited.
 _SLOTS = []
-_SLOT_PER_MIN = 10
+_SLOT_PER_MIN = 25   # gap-fills per minute; leaves room for search
 _RECENT_MISS = {}       # name -> monotonic time of last unsuccessful lookup
 
 

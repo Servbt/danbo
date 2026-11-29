@@ -304,7 +304,9 @@ def search(tags, page=0, limit=42, sort="", timeout=25):
         single = (limit <= 1)          # one post (the viewer hydrating it)
         try:
             if single:
-                cats = TC.resolve(uniq, max_lookups=14)
+                # A single post is one deliberate open, not a scroll: give it a
+                # bigger gap-fill budget so its identity tags are all resolved.
+                cats = TC.resolve(uniq, max_lookups=30)
             else:
                 cats = TC.resolve(uniq, max_lookups=8)
         except Exception:

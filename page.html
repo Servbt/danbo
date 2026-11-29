@@ -452,6 +452,7 @@ async function run(reset,noPush){
   // Nothing new arrived on a scroll load -> we are at the end. Stop requesting
   // further pages; otherwise every scroll event re-fetches the same page.
   if(!reset && posts.length===beforeCount) atEnd=true;
+  watchGifThumbs();
   if(d.stats&&d.stats.favs!=null)favn.textContent=d.stats.favs;
   if(!posts.length){
    empty.style.display='block';
@@ -480,7 +481,10 @@ function card(p){
  a.className='card';
  const _ex=(p.ext||'').toLowerCase();
  const _isVid=(_ex==='mp4'||_ex==='webm');
- a.innerHTML=`<img loading="lazy" src="${imgUrl(p.thumb,p.id,'thumb')}" alt="">
+ const _animExt=(p.ext||'').toLowerCase()==='gif';
+ a.innerHTML=`<img loading="lazy" data-gif="${_animExt?1:0}"
+   data-anim="${_animExt?esc(imgUrl(p.original||p.sample,p.id,'original')):''}"
+   src="${imgUrl(p.thumb,p.id,'thumb')}" alt="">
   ${p.source==='pawchive'
     ? `<div class="badge">${esc((p.service||'pawchive').toUpperCase())}${p.pages>1?' · '+p.pages+' files':''}</div>`
     : `<div class="sc">▲${p.score}</div>
@@ -1721,6 +1725,41 @@ async function pxfLoad(force){
 }
 
 
+
+
+/* ---------------- Animated GIF thumbnails ----------------
+ * A gif post's 360px thumbnail is a static JPG, so grids looked dead. The
+ * animated source is the original file, which is much larger, so a card only
+ * swaps once it nears the viewport, only once, and keeps its still frame until
+ * the animation has decoded. This keeps a 100-card grid from pulling tens of MB.
+ */
+let gifObserver = null;
+
+function initGifThumbs(){
+ if(gifObserver || typeof IntersectionObserver==='undefined') return;
+ gifObserver = new IntersectionObserver(entries=>{
+  entries.forEach(e=>{
+   if(!e.isIntersecting) return;
+   const img=e.target;
+   if(img.dataset.gifLoaded) return;
+   const anim=img.dataset.anim;
+   if(!anim){ gifObserver.unobserve(img); return; }
+   img.dataset.gifLoaded='1';
+   const pre=new Image();
+   pre.onload=()=>{ img.src=anim; };
+   pre.onerror=()=>{ img.dataset.gifLoaded=''; };
+   pre.src=anim;
+   gifObserver.unobserve(img);
+  });
+ },{rootMargin:'300px'});
+}
+
+function watchGifThumbs(){
+ initGifThumbs();
+ if(!gifObserver) return;
+ document.querySelectorAll('#grid img[data-gif="1"]:not([data-gif-watched])')
+  .forEach(img=>{ img.dataset.gifWatched='1'; gifObserver.observe(img); });
+}
 
 setupInfiniteScroll();
 topBtn.addEventListener('click',()=>scrollTo({top:0,behavior:'smooth'}));

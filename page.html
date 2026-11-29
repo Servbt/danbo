@@ -1143,7 +1143,7 @@ vtags.querySelectorAll('.tag').forEach(b=>{
  if(remote){
   // Remote post: link to the site it came from, and skip the local-only rows.
   vlinks.innerHTML=`<a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer">`+
-   `${p.source==='rule34'?'rule34.xxx':'Pixiv'} post ↗</a>`+
+   `${p.source==='rule34'?'rule34.xxx':'Danbooru'} post ↗</a>`+
    (p.original?`<a href="${esc(p.original)}" target="_blank" rel="noopener noreferrer">original file ↗</a>`:'')+
    (elsewhereLinks(tg,cats));
   wireElsewhere();

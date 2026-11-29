@@ -187,7 +187,7 @@ def _rl_allow():
     return True
 
 
-def tag_categories(names, timeout=15, hints=None):
+def tag_categories(names, timeout=15, hints=None, budget=None):
     """Category per tag name. Unknown tags fall back to general.
 
     Cached for the process lifetime: categories never change and a page repeats
@@ -212,7 +212,10 @@ def tag_categories(names, timeout=15, hints=None):
     cand = ordered + sorted(
         [n for n in cand if n not in ordered], key=_identity_score)
 
-    for name in cand[:_MAX_TAG_LOOKUPS]:
+    # HYDRATE-BUDGET: callers that resolve a whole post (the viewer) pass a
+    # larger budget than the default used for inline search pages.
+    limit = _MAX_TAG_LOOKUPS if budget is None else max(1, int(budget))
+    for name in cand[:limit]:
         if not _rl_allow():
             break
         k, u = _creds()
@@ -290,7 +293,12 @@ def search(tags, page=0, limit=42, sort="", timeout=25):
     if all_tags:
         hints = [w for w in (tags or "").split()
                  if w and ":" not in w and not w.startswith("-")]
-        cats = tag_categories(list(dict.fromkeys(all_tags)), hints=hints)
+        # A single-post fetch (the viewer hydrating a post) has no query tag to
+        # hint with, and needs more of its tags classified to group them
+        # sensibly, so it gets a larger budget than an inline search page.
+        single = (limit <= 1)
+        cats = tag_categories(list(dict.fromkeys(all_tags)), hints=hints,
+                              budget=(6 if single else None))
         for x in posts:
             x["tagcats"] = [media_as_meta(t, cats.get(t, "general"))
                             for t in x["tags"]]

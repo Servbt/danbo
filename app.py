@@ -525,7 +525,36 @@ class H(BaseHTTPRequestHandler):
         # ---- single post (post view deep link) ----
         if u.path == "/api/post":
             try:
-                pid = int(p.get("id", ["0"])[0])
+                raw = p.get("id", ["0"])[0]
+                # REMOTE-POST: grid payloads are light (tags/tagcats stripped),
+                # so the viewer hydrates through this endpoint. A rule34 id is a
+                # prefixed string that cannot int() and has no local row, which
+                # meant remote posts reached the viewer with no tag categories at
+                # all — so no artist/character grouping. Return the full remote
+                # record instead, categories included.
+                if not raw.lstrip("-").isdigit():
+                    with closing(sqlite3.connect(DB, timeout=20)) as con:
+                        row = con.execute(
+                            "SELECT payload FROM remote_favorites WHERE uid=?",
+                            (raw,)).fetchone()
+                    if row and row[0]:
+                        pj = json.loads(row[0])
+                        pj["id"] = raw
+                        pj["remote"] = True
+                        pj["fav"] = True
+                        return self._send(200, json.dumps(pj))
+                    # Not a stored favourite: re-fetch it so the viewer still
+                    # works. The prefixed source tells us where to ask.
+                    src = ("rule34" if raw.startswith("r34") else
+                           "pixiv" if raw.startswith("px") else "")
+                    num = raw[3:] if src == "rule34" else raw[2:]
+                    if src == "rule34" and num.isdigit():
+                        d = R34.search(f"id:{num}", limit=1)
+                        if d["posts"]:
+                            return self._send(200, json.dumps(d["posts"][0]))
+                    return self._send(404, json.dumps(
+                        {"error": "remote post not available"}))
+                pid = int(raw)
                 con = db()
                 r = con.execute(f"SELECT {S.COLS} FROM posts p WHERE p.id=?", (pid,)).fetchone()
                 if not r:

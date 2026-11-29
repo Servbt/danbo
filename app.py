@@ -492,6 +492,13 @@ class H(BaseHTTPRequestHandler):
                     # passed through to the adapter rather than the booru path.
                     ex_ai = p.get("noai", ["0"])[0] in ("1", "true")
                     window = (p.get("range", [""])[0] or "").strip().lower()
+                    # RATING-REMOTE: the UI speaks Danbooru codes (g/s/q/e);
+                    # rule34 wants safe/questionable/explicit.
+                    rmap = {"g": "safe", "s": "sensitive", "q": "questionable",
+                            "e": "explicit"}
+                    rcode = (p.get("rating", [""])[0] or "").strip().lower()
+                    if rcode in rmap:
+                        query = (query + " rating:" + rmap[rcode]).strip()
                     d = R34.search_range(query, page=page, limit=per, sort=sort,
                                          exclude_ai=ex_ai, window=window)
                     d["ms"] = round((time.time() - t0) * 1000, 1)

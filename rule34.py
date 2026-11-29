@@ -439,7 +439,13 @@ def search_range(tags, page=0, limit=42, sort="", exclude_ai=False,
         return search(q_tags, page=page, limit=limit, sort=eff_sort,
                       timeout=timeout)
 
-    cutoff = int(_t.time()) - RANGES.get(window, 0)
+    # An unrecognised window must not silently become "now", which would filter
+    # out every post. Fall back to no limit instead.
+    span = RANGES.get(window)
+    if not span:
+        return search(q_tags, page=page, limit=limit, sort=eff_sort,
+                      timeout=timeout)
+    cutoff = int(_t.time()) - span
     out, seen, pages = [], set(), 0
     p = max(0, int(page))
     while len(out) < limit and pages < 6:

@@ -372,8 +372,12 @@ function buildQuery(){
  const parts=[];
  const raw=q.value.trim();
  if(raw)parts.push(raw);
- if(ratingEl.value)parts.push('rating:'+ratingEl.value);
- if(ageEl.value)parts.push('age:'+ageEl.value);
+ // rating:/age: are Danbooru metatags. rule34 has no such tags — it takes these
+ // as its own parameters — so appending them here broke every remote search.
+ if(src!=='rule34'){
+  if(ratingEl.value)parts.push('rating:'+ratingEl.value);
+  if(ageEl.value)parts.push('age:'+ageEl.value);
+ }
  return parts.join(' ');
 }
 
@@ -413,7 +417,8 @@ async function run(reset,noPush){
    // the time window comes from the shared #age control; rule34 maps its
    // 1d/1w/1m/3m/1y values onto its own modified-time filter
    const extra=(src==='rule34')
-     ? `&noai=${noAI?1:0}&range=${encodeURIComponent(ageEl.value||'')}` : '';
+     ? `&noai=${noAI?1:0}&range=${encodeURIComponent(ageEl.value||'')}`
+       + `&rating=${encodeURIComponent(ratingEl.value||'')}` : '';
    d=await api(`${base}?q=${encodeURIComponent(q0)}&sort=${sortEl.value}&page=${requestedPage}&n=${n}&src=${src}${extra}`);
    if(d && !d.error) cache.set(ck,d);
   }

@@ -590,6 +590,7 @@ class H(BaseHTTPRequestHandler):
                         pj["id"] = raw
                         pj["remote"] = True
                         pj["fav"] = True
+                        self._record_remote_view(raw, pj)
                         return self._send(200, json.dumps(pj))
                     # Not a stored favourite: re-fetch it so the viewer still
                     # works. The prefixed source tells us where to ask.
@@ -599,6 +600,7 @@ class H(BaseHTTPRequestHandler):
                     if src == "rule34" and num.isdigit():
                         d = R34.search(f"id:{num}", limit=1)
                         if d["posts"]:
+                            self._record_remote_view(raw, d["posts"][0])
                             return self._send(200, json.dumps(d["posts"][0]))
                     return self._send(404, json.dumps(
                         {"error": "remote post not available"}))
@@ -616,6 +618,33 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"error": str(e)}))
 
         # ---- viewing history + cache stats ----
+        if u.path == "/api/remote-history":
+            try:
+                limit = max(1, min(int(p.get("limit", ["100"])[0] or 100), 300))
+                with closing(sqlite3.connect(DB, timeout=20)) as con:
+                    try:
+                        rows = con.execute(
+                            "SELECT uid, source, last_seen, views, payload"
+                            " FROM remote_history ORDER BY last_seen DESC LIMIT ?",
+                            (limit,)).fetchall()
+                    except Exception:
+                        rows = []
+                out = []
+                for uid, src, seen, views, payload in rows:
+                    try:
+                        pj = json.loads(payload or "{}")
+                    except Exception:
+                        pj = {}
+                    pj["id"] = uid          # uid is authoritative
+                    pj["remote"] = True
+                    pj["_history"] = {"id": uid, "last_seen": seen, "views": views,
+                                      "source": src}
+                    out.append(pj)
+                return self._send(200, json.dumps({"posts": out,
+                                                   "returned": len(out)}))
+            except Exception as e:
+                return self._send(200, json.dumps({"posts": [], "error": str(e)}))
+
         if u.path == "/api/history":
             try:
                 h = MC.history(int(p.get("limit", ["100"])[0] or 100))
@@ -763,6 +792,28 @@ class H(BaseHTTPRequestHandler):
             return self._img(p.get("u", [""])[0], p.get("c", [""])[0],
                              p.get("id", [""])[0], self.headers.get("Range"))
         return self._send(404, json.dumps({"error": "not found"}))
+
+    def _record_remote_view(self, uid, payload):
+        """REMOTE-HISTORY: remote ids cannot go in view_history (it is keyed by
+        integer and joined to local posts), so they get their own table."""
+        try:
+            now = int(time.time())
+            with closing(sqlite3.connect(DB, timeout=20)) as con:
+                con.execute(
+                    "CREATE TABLE IF NOT EXISTS remote_history("
+                    " uid TEXT PRIMARY KEY, source TEXT NOT NULL,"
+                    " first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL,"
+                    " views INTEGER NOT NULL DEFAULT 1, payload TEXT)")
+                con.execute(
+                    "INSERT INTO remote_history(uid,source,first_seen,last_seen,views,payload)"
+                    " VALUES (?,?,?,?,1,?)"
+                    " ON CONFLICT(uid) DO UPDATE SET last_seen=excluded.last_seen,"
+                    " views=views+1, payload=excluded.payload",
+                    (uid, payload.get("source") or "remote", now, now,
+                     json.dumps(payload)))
+                con.commit()
+        except Exception:
+            pass
 
     def _fav_rows(self, con, query, page, per, sort=""):
         """Favourites, newest-favourited first, optionally narrowed by a tag query.
@@ -1004,7 +1055,8 @@ class H(BaseHTTPRequestHandler):
 
 
 def main():
-    for f in ("favorites.sql", "follows.sql", "cache.sql", "remote_favs.sql"):
+    for f in ("favorites.sql", "follows.sql", "cache.sql", "remote_favs.sql",
+              "remote_history.sql"):
         try:
             with closing(sqlite3.connect(DB, timeout=30)) as c:
                 with open(os.path.join(HERE, f), encoding="utf-8") as schema:

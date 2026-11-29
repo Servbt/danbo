@@ -695,15 +695,27 @@ async function toggleFollow(kind,name,btn){
 async function loadHistory(){
  const grid=$('histgrid'), sub=$('histsub');
  grid.innerHTML='<div class="sub" style="padding:10px 14px">loading…</div>';
- const d=await api('/api/history?limit=120');
- const list=(d.posts||[]);
+ // merge local and remote viewing history, newest first
+ const [d, dh] = await Promise.all([
+   api('/api/history?limit=120'),
+   api('/api/remote-history?limit=120').catch(()=>({posts:[]})),
+ ]);
+ const seenIds=new Set();
+ const list=((d.posts||[]).concat((dh&&dh.posts)||[]))
+   .filter(p=>{ if(!p||seenIds.has(p.id))return false; seenIds.add(p.id); return true; })
+   .sort((a,b)=>{
+     const ta=(a._history&&(a._history.last_seen||a._history.last))||0;
+     const tb=(b._history&&(b._history.last_seen||b._history.last))||0;
+     return tb-ta;
+   });
  if(!list.length){grid.innerHTML='<div class="sub" style="padding:10px 14px">Nothing viewed yet.</div>';sub.textContent='';return}
  sub.textContent=list.length+' posts · most recent first';
  grid.innerHTML='';
  list.forEach(p=>{
   const card=document.createElement('a');
   card.className='card';
-  const when=new Date((p._history.last||0)*1000).toISOString().slice(0,10);
+  const _ts=(p._history && (p._history.last_seen||p._history.last)) || 0;
+  const when=_ts ? new Date(_ts*1000).toISOString().slice(0,10) : '';
   card.innerHTML=`<img loading="lazy" src="${imgUrl(p.thumb,p.id,'thumb')}" alt="">
    <div class="sc">↺ ${p._history.views||1}</div>
    <div class="badge">${esc(when)}</div>
@@ -711,7 +723,9 @@ async function loadHistory(){
   card.querySelector('img').addEventListener('click',()=>{
    posts=list.slice(); viewPosts['_history']=posts;
    curIdx=list.findIndex(x=>x.id===p.id); activeCtx='_history';
-   renderView(); loadRecs(p.id);
+   renderView();
+   // remote entries are already full records and have no local recs
+   if(!isRemotePost(p) && !p.remote) loadRecs(p.id);
   });
   card.querySelector('.heart').addEventListener('click',ev=>{
    ev.preventDefault();ev.stopPropagation();toggleFav(p.id,ev.currentTarget)});
@@ -920,7 +934,7 @@ function applySrc(){
  const hideRemote = src==='rule34';
  // favourites now work in both worlds (remote favourites have their own table)
  // but follows and history remain local-only concepts.
- ['navfollow','navhistory'].forEach(id=>{
+ ['navfollow'].forEach(id=>{
    const b=$(id); if(b) b.style.display = hideRemote ? 'none' : '';
  });
  const fs=$('followsec'); if(fs) fs.style.display = hideRemote ? 'none' : (follows.length?'block':'none');

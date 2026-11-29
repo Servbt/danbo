@@ -19,7 +19,6 @@ import search as S
 import pixiv as PIX
 import pixivfeed as PXF
 import rule34 as R34
-import pawchive as PW
 import r34tagcache as TC
 import recommend as R
 import mediacache as MC
@@ -444,25 +443,6 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps(
                     {"posts": [], "returned": 0, "error": str(e),
                      "source": "pixiv"}))
-
-        if u.path == "/api/pawchive":
-            # PAWCHIVE-EP: creator lookup for the "artist elsewhere" button.
-            # Not a booru: no tags, just creators and their posts. Throttled to
-            # their stated 1 req/s inside the module.
-            try:
-                name = (p.get("q", [""])[0] or "").strip()
-                if not name:
-                    return self._send(200, json.dumps(
-                        {"creators": [], "posts": [], "creator": None}))
-                try:
-                    lim = int(p.get("n", ["24"])[0] or 24)
-                except ValueError:
-                    lim = 24
-                d = PW.resolve(name, limit=max(1, min(lim, 48)))
-                return self._send(200, json.dumps(d))
-            except Exception as e:
-                return self._send(200, json.dumps(
-                    {"creators": [], "posts": [], "error": str(e)}))
 
         if u.path == "/api/rule34":
             try:
@@ -1029,10 +1009,6 @@ class H(BaseHTTPRequestHandler):
         elif url.startswith("https://i.pximg.net/"):
             # pximg is hotlink-protected: without this Referer it returns 403.
             referer = "https://www.pixiv.net/"
-        elif ".pawchive.pw/" in url and url.startswith("https://"):
-            # Pawchive CDN hosts are numbered (n1, n4, ...) and refuse a browser
-            # user agent, asking for an identifiable one instead.
-            referer = "https://pawchive.pw/"
         elif (url.startswith("https://api-cdn.rule34.xxx/")
               # videos live on a separate host; without it every mp4 was a 400
               or url.startswith("https://api-cdn-mp4.rule34.xxx/")

@@ -1210,8 +1210,9 @@ function wireElsewhere(){
     posts=[]; ids.clear();
     run(true, true);
    }else if(site==='pawchive'){
-    // Show the creator's work inside Danbo, like the Rule34 button does.
-    pawchiveArtist(tag);
+    // PAWCHIVE-REDIRECT: their own creators page, filtered by the artist name.
+    window.open('https://pawchive.pw/artists?q='+encodeURIComponent(tag),
+                '_blank','noopener');
    }else{
     // No local Pixiv artist index: open the real search there.
     const u='https://www.pixiv.net/en/search?word='+encodeURIComponent(tag);
@@ -1697,48 +1698,6 @@ async function pxfLoad(force){
 }
 
 
-/* ---------------- Pawchive creator view ----------------
- * Pawchive has no tags, only creators and their posts, so an artist name is
- * resolved to a creator and their recent work is shown. Requests are throttled
- * server-side to their stated 1/second, so this is a deliberate button action,
- * never a scroll path.
- */
-let pwBusy=false;
-
-async function pawchiveArtist(name){
- if(pwBusy) return;
- pwBusy=true;
- busy(1);
- try{
-  const d = await api('/api/pawchive?q='+encodeURIComponent(name)+'&n=24');
-  const posts_ = d.posts || [];
-  closeView('noHistory');
-  showTab('home', true);
-  if(!posts_.length){
-   meta.textContent = 'Pawchive: no creator or posts found for "'+name+'"';
-   posts=[]; ids.clear(); g.innerHTML='';
-   empty.style.display='block';
-   empty.textContent='No Pawchive results for '+name+'.';
-   pwBusy=false; busy(-1);
-   return;
-  }
-  // Load into the main grid so the usual viewer, strip and paging work.
-  posts = posts_.slice();
-  ids.clear();
-  posts.forEach(p=>ids.add(p.id));
-  g.innerHTML='';
-  posts.forEach(p=>g.appendChild(card(p)));
-  empty.style.display='none';
-  viewMode='search';
-  curIdx=-1;
-  const c = d.creator || {};
-  meta.textContent = 'Pawchive · '+(c.name||name)+' · '+posts.length+' posts';
- }catch(e){
-  meta.textContent='Pawchive error: '+e.message;
- }finally{
-  pwBusy=false; busy(-1);
- }
-}
 
 setupInfiniteScroll();
 topBtn.addEventListener('click',()=>scrollTo({top:0,behavior:'smooth'}));

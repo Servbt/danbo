@@ -338,7 +338,31 @@ class H(BaseHTTPRequestHandler):
         # ---- favourites ----
         if u.path == "/api/fav":
             try:
-                pid = int(p.get("id", ["0"])[0])
+                raw_id = p.get("id", ["0"])[0]
+                # Remote ids are prefixed strings (r34..., px...). They are not
+                # local post ids, so they get their own table rather than
+                # failing int() or colliding with a local row.
+                if not raw_id.lstrip("-").isdigit():
+                    source = p.get("source", [""])[0] or (
+                        "rule34" if raw_id.startswith("r34") else
+                        "pixiv" if raw_id.startswith("px") else "remote")
+                    on = p.get("on", ["1"])[0] in ("1", "true", "yes")
+                    payload = p.get("payload", [""])[0]
+                    with closing(sqlite3.connect(DB, timeout=20)) as con:
+                        con.execute("""CREATE TABLE IF NOT EXISTS remote_favorites(
+                            uid TEXT PRIMARY KEY, source TEXT NOT NULL,
+                            created_at INTEGER NOT NULL, payload TEXT)""")
+                        if on:
+                            con.execute(
+                                "INSERT OR REPLACE INTO remote_favorites(uid, source, created_at, payload)"
+                                " VALUES (?,?,?,?)",
+                                (raw_id, source, int(time.time()), payload))
+                        else:
+                            con.execute("DELETE FROM remote_favorites WHERE uid=?", (raw_id,))
+                        con.commit()
+                        n = con.execute("SELECT count(*) FROM remote_favorites").fetchone()[0]
+                    return self._send(200, json.dumps({"ok": True, "on": on, "remote": n}))
+                pid = int(raw_id)
                 on = p.get("on", ["1"])[0] in ("1", "true", "yes")
                 with closing(sqlite3.connect(DB, timeout=20)) as con:
                     if on:
@@ -369,6 +393,22 @@ class H(BaseHTTPRequestHandler):
         # ---- search / favourites list ----
         # Pixiv is a different source with its own tag space, so it gets its own
         # endpoint rather than being mixed into the booru search results.
+        if u.path == "/api/remote-favs":
+            try:
+                with closing(sqlite3.connect(DB, timeout=20)) as con:
+                    con.execute("""CREATE TABLE IF NOT EXISTS remote_favorites(
+                        uid TEXT PRIMARY KEY, source TEXT NOT NULL,
+                        created_at INTEGER NOT NULL, payload TEXT)""")
+                    rows = con.execute(
+                        "SELECT uid, source, created_at, payload FROM remote_favorites"
+                        " ORDER BY created_at DESC").fetchall()
+                return self._send(200, json.dumps({"favs": [
+                    {"uid": r[0], "source": r[1], "created_at": r[2],
+                     "payload": (json.loads(r[3]) if r[3] else None)}
+                    for r in rows]}))
+            except Exception as e:
+                return self._send(200, json.dumps({"favs": [], "error": str(e)}))
+
         if u.path == "/api/rule34":
             try:
                 query = p.get("q", [""])[0].strip()
@@ -781,7 +821,7 @@ class H(BaseHTTPRequestHandler):
 
 
 def main():
-    for f in ("favorites.sql", "follows.sql", "cache.sql"):
+    for f in ("favorites.sql", "follows.sql", "cache.sql", "remote_favs.sql"):
         try:
             with closing(sqlite3.connect(DB, timeout=30)) as c:
                 with open(os.path.join(HERE, f), encoding="utf-8") as schema:

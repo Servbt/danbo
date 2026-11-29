@@ -498,16 +498,30 @@ async function openFromTile(p, list){
 }
 
 async function toggleFav(id,btn){
+ /* remote fav client — remote ids are prefixed (r34..., px...) and need their
+    own table, so the source and a payload travel with the request */
  const on=!favSet.has(id);
- await api(`/api/fav?id=${id}&on=${on?1:0}`);
+ const post=posts.find(p=>p&&p.id===id)||ctxPosts[id];
+ const remote=String(id).startsWith('r34')||String(id).startsWith('px');
+ const qs=`/api/fav?id=${encodeURIComponent(id)}&on=${on?1:0}`
+   +(remote?`&source=${encodeURIComponent(post&&post.source||'')}`
+            +`&payload=${encodeURIComponent(JSON.stringify(post||{id:id}))}`:'');
+ const r=await api(qs);
+ if(!r||r.error||r.ok===false){
+  // Do not pretend it worked: leave the heart as it was and say why.
+  $('exploresub').textContent='favourite failed: '+((r&&r.error)||'unknown error');
+  return;
+ }
  if(on)favSet.add(id);else favSet.delete(id);
  document.querySelectorAll(`.heart[data-id="${id}"]`).forEach(b=>b.classList.toggle('on',on));
  if(btn)btn.classList.toggle('on',on);
  if(curIdx>=0&&posts[curIdx]&&posts[curIdx].id===id){
   posts[curIdx].fav=on;vfav.classList.toggle('on',on);
  }
- const s=await api('/api/stats');
- if(s.favs!=null)favn.textContent=s.favs;
+ if(!remote){
+  const st=await api('/api/stats');
+  if(st&&st.favs!=null)favn.textContent=st.favs;
+ }
  if(viewMode==='favs'&&!on)run(true);
 }
 
@@ -828,7 +842,9 @@ function applySrc(){
  // misleading while pointing at a remote site, so they are hidden rather than
  // shown broken.
  const hideRemote = src==='rule34';
- ['navfav','navfollow','navhistory'].forEach(id=>{
+ // favourites now work in both worlds (remote favourites have their own table)
+ // but follows and history remain local-only concepts.
+ ['navfollow','navhistory'].forEach(id=>{
    const b=$(id); if(b) b.style.display = hideRemote ? 'none' : '';
  });
  const fs=$('followsec'); if(fs) fs.style.display = hideRemote ? 'none' : (follows.length?'block':'none');
@@ -847,7 +863,14 @@ function setSrc(v,quiet){
  applySrc();
  if(!quiet) run(true);
 }
-$('srcbtn').addEventListener('click',()=>setSrc(src==='rule34'?'danbo':'rule34'));
+$('srcbtn').addEventListener('click',async ()=>{
+ setSrc(src==='rule34'?'danbo':'rule34');
+ try{
+  const rf=await api('/api/remote-favs');
+  remoteFavSet.clear();
+  (rf&&rf.favs||[]).forEach(f=>remoteFavSet.add(f.uid));
+ }catch(e){}
+});
 sortEl.addEventListener('change',()=>run(true));
 ratingEl.addEventListener('change',()=>run(true));
 ageEl.addEventListener('change',()=>run(true));
@@ -956,10 +979,10 @@ function renderView(){
  // recommendations come from local tag affinity; meaningless for a remote post
  if(!isRemotePost(p)) loadRecs(p.id);
  vpos.textContent=`${curIdx+1} / ${posts.length}`;
- /* remote fav guard: favourites live in the local DB keyed by a local post id,
-    so offering the heart on a rule34 post would record a bogus favourite. */
+ /* remote fav viewer: remote posts are favouritable now (their own table),
+    so the heart stays visible for them too. */
  const _remote=isRemotePost(p);
- vfav.style.display=_remote?'none':'';
+ vfav.style.display='';
  vfav.classList.toggle('on',!!p.fav);
  const chips=[`<span class="chip r-${esc(p.rating)}">${esc((p.rating||'g').toUpperCase())}</span>`,
   `<span class="chip">▲ ${p.score}</span>`,`<span class="chip">♥ ${p.favs||0}</span>`];
@@ -1270,6 +1293,7 @@ function setupInfiniteScroll(){
  * paging and grid instead of sharing the Danbooru state above. Nothing here is
  * merged into the booru feed — a tag means something different on each side.
  */
+let remoteFavSet=new Set();
 let pxPosts=[], pxIds=new Set(), pxPage=0, pxAtEnd=false, pxLoading=false, pxQ='';
 let pxViewOpen=false;
 
@@ -1460,6 +1484,11 @@ topBtn.addEventListener('click',()=>scrollTo({top:0,behavior:'smooth'}));
  if(init.get('q')){q.value=init.get('q');showTab('search')}
  if(init.get('sort'))sortEl.value=init.get('sort');
  applySrc();
+ // remote favourites live in their own table (remote fav client)
+ try{
+  const rf=await api('/api/remote-favs');
+  (rf&&rf.favs||[]).forEach(f=>{remoteFavSet.add(f.uid);favSet.add(f.uid)});
+ }catch(e){}
  run(true);
 })();
 </script></body></html>

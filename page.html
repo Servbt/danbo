@@ -164,6 +164,34 @@ border-radius:50%;font-size:18px;cursor:pointer;display:none;z-index:15}
 /* video marker on a grid card */
 .vidbadge{position:absolute;left:6px;bottom:6px;background:#000a;color:#fff;
  border-radius:6px;padding:1px 6px;font-size:11px;line-height:1.5;pointer-events:none}
+
+/* ---------------------------------------------------------------------------
+ * Per-source theming
+ *
+ * The palette follows whatever content is actually on screen. It is set on
+ * <body> as a data attribute and applied only after a load has completed, so the
+ * page never repaints mid-request or flashes a new colour over an empty grid.
+ * ------------------------------------------------------------------------- */
+body[data-src-theme="rule34"]{
+  --bg:#101613;              /* rule34's green, darkened for text contrast */
+  --fg:#e9f5e8;
+  --dim:#8ea795;
+  --card:#17211b;
+  --acc:#aae5a4;             /* rule34's own green */
+  --amber:#c8e6a0;
+  --general:#aae5a4;
+  --artist:#f0873f;
+  --character:#79d6b0;
+  --copyright:#c084fc;
+  --meta:#9aa4b2;
+  --edge:#27392d;
+}
+body[data-src-theme="rule34"] #srcbtn{
+  background:#2f5c37;border-color:#4f8a5b;color:#dff5dc;
+}
+body[data-src-theme="rule34"] input[type=search],
+body[data-src-theme="rule34"] .viewbtn,
+body[data-src-theme="rule34"] select{border-color:var(--edge)}
 </style></head><body>
 
 <header id="hdr">
@@ -428,6 +456,7 @@ async function run(reset,noPush){
   // what made every later dropdown change do nothing.
   loading=false;
   busy(-1);
+  applyTheme();   // palette follows the content that just landed
  }
 }
 
@@ -842,6 +871,14 @@ $('underscorebtn').addEventListener('click',()=>{
 /* Parallel worlds: one button flips the entire app between the local Danbooru
  * archive and rule34. Search, filters, paging and the viewer are the same code
  * either way — only the backend behind /api/search changes. */
+/* Apply the palette for whatever is displayed. Called AFTER a load
+   completes, never before, so the colour change lands with the content. */
+function applyTheme(){
+ const want = src==='rule34' ? 'rule34' : 'danbo';
+ if(document.body.getAttribute('data-src-theme')!==want){
+  document.body.setAttribute('data-src-theme',want);
+ }
+}
 function applySrc(){
  $('srcbtn').textContent = src==='rule34' ? 'Rule34' : 'Danbo';
  $('srcbtn').classList.toggle('r34', src==='rule34');

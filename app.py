@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import search as S
 import pixiv as PIX
+import pixivfeed as PXF
 import rule34 as R34
 import recommend as R
 import mediacache as MC
@@ -408,6 +409,23 @@ class H(BaseHTTPRequestHandler):
                     for r in rows]}))
             except Exception as e:
                 return self._send(200, json.dumps({"favs": [], "error": str(e)}))
+
+        if u.path == "/api/pixiv-feed":
+            # PIXIV-FEED-EP: recent works from configured public artists. Cached
+            # server-side because each refresh costs one request per artist plus
+            # one per work, so it must never sit on a scroll path.
+            try:
+                force = p.get("force", ["0"])[0] in ("1", "true")
+                try:
+                    per = int(p.get("n", ["12"])[0] or 12)
+                except ValueError:
+                    per = 12
+                d = PXF.feed(force=force, per_artist=per)
+                return self._send(200, json.dumps(d))
+            except Exception as e:
+                return self._send(200, json.dumps(
+                    {"posts": [], "returned": 0, "error": str(e),
+                     "source": "pixiv"}))
 
         if u.path == "/api/rule34":
             try:

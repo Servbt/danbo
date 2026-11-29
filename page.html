@@ -256,6 +256,15 @@ body[data-src-theme="rule34"] select{border-color:var(--edge)}
   </div>
   <div class="grid" id="pxgrid"></div>
 </div>
+<div id="pixivfeedpage" style="display:none">
+  <div class="sec">
+    <h2>Pixiv artists</h2>
+    <div class="sub" id="pxfsub">Recent works from the artists you follow.</div>
+    <button class="viewbtn" id="pxfrefresh" style="margin:8px 14px 2px;font-size:12.5px">Refresh</button>
+  </div>
+  <div class="grid" id="pxfgrid"></div>
+  <div class="empty" id="pxfempty" style="display:none"></div>
+</div>
 <div id="historypage" style="display:none">
   <div class="sec"><h2>Recently viewed</h2>
     <div class="sub" id="histsub"></div></div>
@@ -277,6 +286,7 @@ body[data-src-theme="rule34"] select{border-color:var(--edge)}
  <button id="navfav"><span class="ic">♥</span>Favourites</button>
  <button id="navfollow"><span class="ic">★</span>Following</button>
  <button id="navpixiv"><span class="ic">P</span>Pixiv</button>
+ <button id="navpxfeed"><span class="ic">◎</span>Artists</button>
  <button id="navhistory"><span class="ic">↺</span>History</button>
 </nav>
 
@@ -827,14 +837,16 @@ function showTab(t,noPush){
  $('navfollow').classList.toggle('on',t==='follow');
  $('navhistory').classList.toggle('on',t==='history');
  $('navpixiv').classList.toggle('on',t==='pixiv');
+ $('navpxfeed').classList.toggle('on',t==='pxfeed');
  $('followpage').style.display=t==='follow'?'block':'none';
  $('historypage').style.display=t==='history'?'block':'none';
  $('pixivpage').style.display=t==='pixiv'?'block':'none';
- $('home').style.display=(t==='follow'||t==='history'||t==='pixiv'||t==='rule34')?'none':'block';
- $('hdr').style.display=(t==='follow'||t==='history'||t==='pixiv'||t==='rule34')?'none':'block';
+ $('pixivfeedpage').style.display=t==='pxfeed'?'block':'none';
+ $('home').style.display=(t==='follow'||t==='history'||t==='pixiv'||t==='rule34'||t==='pxfeed')?'none':'block';
+ $('hdr').style.display=(t==='follow'||t==='history'||t==='pixiv'||t==='rule34'||t==='pxfeed')?'none':'block';
  $('exploresec').style.display=(t==='home')?'block':'none';
  $('followsec').style.display=(t==='home'&&follows.length)?'block':'none';
- g.style.display=(t==='follow'||t==='history'||t==='pixiv'||t==='rule34')?'none':'grid';
+ g.style.display=(t==='follow'||t==='history'||t==='pixiv'||t==='rule34'||t==='pxfeed')?'none':'grid';
  // When restoring history we must NOT re-run: run(true) clears `posts` and
  // wipes the grid the user just came back to. Only rebuild if we have nothing.
  if(t==='home'){
@@ -861,6 +873,7 @@ function showTab(t,noPush){
  if(t==='follow'){loadFollows()}
  if(t==='history'){loadHistory()}
  if(t==='pixiv'){pxShow()}
+ if(t==='pxfeed'){pxfLoad()}
  window.scrollTo({top:0});
  // Back should undo a tab switch
  if(!noPush) navPush();
@@ -871,6 +884,8 @@ $('navfav').addEventListener('click',()=>showTab('favs'));
 $('navfollow').addEventListener('click',()=>showTab('follow'));
 $('navhistory').addEventListener('click',()=>showTab('history'));
 $('navpixiv').addEventListener('click',()=>showTab('pixiv'));
+$('navpxfeed').addEventListener('click',()=>showTab('pxfeed'));
+$('pxfrefresh').addEventListener('click',()=>pxfLoad(true));
 $('followmore').addEventListener('click',()=>showTab('follow'));
 favbtn.addEventListener('click',()=>{
  viewMode=viewMode==='favs'?'search':'favs';
@@ -1576,6 +1591,58 @@ window.addEventListener('scroll',()=>{
  const full=Math.max(document.body?document.body.scrollHeight:0,se?se.scrollHeight:0);
  if(vh&&full&&(top+vh)>=(full-900))r34Run(false);
 },{passive:true});
+
+
+/* ---------------- Pixiv artists feed (no login) ----------------
+ * Recent works from configured public artists. Deliberately not Pixiv's own
+ * following timeline: that needs a logged-in session. This costs one request
+ * per artist plus one per work, so it is a button-driven view with server-side
+ * caching, never an infinite scroll.
+ */
+let pxfBusy=false;
+
+function pxfCard(p){
+ const a=document.createElement('a');
+ a.className='card';
+ const _ex=(p.ext||'').toLowerCase();
+ const _isVid=(_ex==='mp4'||_ex==='webm');
+ a.innerHTML=`<img loading="lazy" src="${imgUrl(p.thumb,p.id,'thumb')}" alt="">
+  <div class="badge">${esc((p.author||'').slice(0,16))}</div>
+  ${_isVid?'<div class="vidbadge">▶</div>':''}`;
+ a.onclick=ev=>{ev.preventDefault();openView(p.id)};
+ return a;
+}
+
+async function pxfLoad(force){
+ if(pxfBusy)return;
+ pxfBusy=true;
+ const grid=$('pxfgrid'), sub=$('pxfsub'), empty=$('pxfempty');
+ busy(1);
+ try{
+  if(force||!posts.length||viewMode!=='pxfeed'){grid.innerHTML='<div class="sub" style="padding:14px">loading…</div>'}
+  const d=await api('/api/pixiv-feed'+(force?'?force=1':''));
+  if(!d||d.error){
+   grid.innerHTML='';empty.style.display='block';
+   empty.textContent='Could not load: '+((d&&d.error)||'no response');
+   sub.textContent='';
+   return;
+  }
+  posts=[];ids.clear();grid.innerHTML='';viewMode='pxfeed';
+  (d.posts||[]).forEach(p=>{if(ids.has(p.id))return;ids.add(p.id);posts.push(p);grid.appendChild(pxfCard(p))});
+  empty.style.display=posts.length?'none':'block';
+  if(!posts.length)empty.textContent='No works returned for the configured artists.';
+  // Be explicit that a rating cannot be known without a session, rather than
+  // implying everything here is safe.
+  sub.textContent=`${posts.length} works from ${(d.artists||[]).length} artists`+
+   (d.cached?' · cached':'')+
+   ' · ratings not available without a Pixiv login';
+  applyTheme();
+ }catch(e){
+  grid.innerHTML='';empty.style.display='block';empty.textContent='error: '+e.message;
+ }finally{
+  busy(-1);pxfBusy=false;
+ }
+}
 
 setupInfiniteScroll();
 topBtn.addEventListener('click',()=>scrollTo({top:0,behavior:'smooth'}));

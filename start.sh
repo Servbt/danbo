@@ -92,6 +92,7 @@ start_app() {
   setsid env -i PATH=/usr/bin:/bin HOME="$HOME" DANBO_PORT="$PORT" DANBO_DB="$DB" \
     DANBO_TOKEN="${DANBO_TOKEN:-}" LD_LIBRARY_PATH="$LD_LIBRARY_PATH" \
     RULE34_API_KEY="${RULE34_API_KEY:-}" RULE34_USER_ID="${RULE34_USER_ID:-}" \
+    PIXIV_ARTISTS="${PIXIV_ARTISTS:-}" \
     "$PY" -u "$DIR/app.py" >>"$LOG/app.log" 2>&1 </dev/null &
   for _ in $(seq 1 24); do sleep 1; healthy && { echo "app: up on $PORT"; return 0; }; done
   echo "app: FAILED to start — see $LOG/app.log"; return 1

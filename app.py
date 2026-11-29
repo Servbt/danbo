@@ -9,7 +9,7 @@ Feature set rebuilt from the owner's previous UI:
   * top-scored default (the old build shipped newest, which looked wrong)
   * images go through /img so the ?k= token actually gates them
 """
-import hashlib, json, os, re, sqlite3, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import hashlib, json, os, random, re, sqlite3, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from contextlib import closing
 
@@ -183,6 +183,22 @@ _PAGE_CACHE = {"mtime": 0, "html": ""}
 # remote booru. Both speak the same UI contract so the whole app runs unchanged
 # against either — the search box, filters, paging and viewer stay the same.
 SRC_SWITCH = {"danbo", "rule34"}
+
+
+def _coerce_ts(v):
+    """Best-effort epoch from a stored date value. 0 when unparseable."""
+    if v is None or v == "":
+        return 0
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        pass
+    try:
+        import datetime as _dt
+        txt = str(v).replace("Z", "+00:00")
+        return int(_dt.datetime.fromisoformat(txt).timestamp())
+    except Exception:
+        return 0
 
 
 def pick_source(p):
@@ -512,7 +528,7 @@ class H(BaseHTTPRequestHandler):
                 # "cannot access local variable 'capped'".
                 total, capped = None, False
                 if u.path == "/api/favs":
-                    rows, total = self._fav_rows(con, query, page, per)
+                    rows, total = self._fav_rows(con, query, page, per, sort=sort)
                     strat = "favorites"
                     capped = False        # favourites are counted exactly
                 else:
@@ -748,7 +764,7 @@ class H(BaseHTTPRequestHandler):
                              p.get("id", [""])[0], self.headers.get("Range"))
         return self._send(404, json.dumps({"error": "not found"}))
 
-    def _fav_rows(self, con, query, page, per):
+    def _fav_rows(self, con, query, page, per, sort=""):
         """Favourites, newest-favourited first, optionally narrowed by a tag query.
 
         MERGE-REMOTE-FAVS: two stores feed this list. Local favourites are ids in
@@ -802,7 +818,45 @@ class H(BaseHTTPRequestHandler):
 
         merged = [(ts, "local", pid) for pid, ts, _ in local_hits]
         merged += [(ts, "remote", (uid, payload)) for uid, ts, payload in remote_hits]
-        merged.sort(key=lambda x: x[0], reverse=True)
+
+        # FAV-SORTS: the favourites set is small, so every sort option is honoured
+        # here instead of silently falling back to favourited time. Local rows
+        # need their post columns, which are fetched below, so ordering keys are
+        # gathered first.
+        so = (sort or "").lower()
+        if so == "random":
+            random.shuffle(merged)
+        elif so in ("score", "fav", "date", "date_asc", "id", "old"):
+            keys = {}
+            for _ts, kind, item in merged:
+                if kind == "local":
+                    r = con.execute(
+                        "SELECT score, favs, created_at FROM posts WHERE id=?",
+                        (item,)).fetchone()
+                    keys[("l", item)] = (r or (0, 0, 0))
+                else:
+                    uid, payload = item
+                    try:
+                        pj = json.loads(payload or "{}")
+                    except Exception:
+                        pj = {}
+                    keys[("r", uid)] = (int(pj.get("score") or 0),
+                                        int(pj.get("favs") or 0),
+                                        _coerce_ts(pj.get("created_at")))
+            def _key(entry):
+                _ts, kind, item = entry
+                k = ("l", item) if kind == "local" else ("r", item[0])
+                score, favs, created = keys.get(k, (0, 0, 0))
+                if so == "score":
+                    return (-(score or 0),)
+                if so == "fav":
+                    return (-(favs or 0),)
+                if so in ("date", "id"):
+                    return (-(created or 0),)
+                return (created or 0,)
+            merged.sort(key=_key)
+        else:
+            merged.sort(key=lambda x: x[0], reverse=True)
 
         total = len(merged)
         window = merged[page * per:(page + 1) * per]

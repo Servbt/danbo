@@ -215,6 +215,17 @@ body[data-src-theme="rule34"] select{border-color:var(--edge)}
    <option value="fav">Most favourited</option>
    <option value="random">Random</option>
   </select>
+  <label id="noaiwrap" title="hide AI-generated posts"
+   style="display:none;align-items:center;gap:5px;font-size:12.5px;color:var(--dim);cursor:pointer">
+   <input id="noai" type="checkbox" style="margin:0">no AI</label>
+  <select id="range" title="time range" style="display:none">
+   <option value="">Any time</option>
+   <option value="24h">Last 24 hours</option>
+   <option value="1w">Last week</option>
+   <option value="1m">Last month</option>
+   <option value="3m">Last 3 months</option>
+   <option value="1y">Last year</option>
+  </select>
   <select id="rating" title="rating">
    <option value="">Any rating</option><option value="g">General</option>
    <option value="s">Sensitive</option><option value="q">Questionable</option>
@@ -337,6 +348,7 @@ const K=TOK?'&k='+encodeURIComponent(TOK):'';
 let posts=[],page=0,loading=false,viewMode='search',curIdx=-1,favSet=new Set();
 // Which world the whole app is pointed at. Persisted so a refresh keeps it.
 // Everything else (search, filters, paging, viewer) is shared code.
+let noAI=false, timeRange='';
 let src=(function(){try{return localStorage.getItem('danbo-src')||'danbo'}catch(e){return 'danbo'}})();
 // set when a page returned no NEW rows, so scrolling stops hammering the API
 let atEnd=false;
@@ -403,11 +415,13 @@ async function run(reset,noPush){
   // failure never skips a page — but use this value for BOTH the cache key and
   // the request, which is what was previously going out of step.
   const requestedPage=reset?0:page;
-  const ck=[src,viewMode,q0,sortEl.value,n,requestedPage].join('|');
+  const ck=[src,viewMode,q0,sortEl.value,n,requestedPage,noAI,timeRange].join('|');
   let d=cache.get(ck);
   if(!d){
    const base=viewMode==='favs'?'/api/favs':'/api/search';
-   d=await api(`${base}?q=${encodeURIComponent(q0)}&sort=${sortEl.value}&page=${requestedPage}&n=${n}&src=${src}`);
+   const extra=(src==='rule34')
+     ? `&noai=${noAI?1:0}&range=${encodeURIComponent(timeRange)}` : '';
+   d=await api(`${base}?q=${encodeURIComponent(q0)}&sort=${sortEl.value}&page=${requestedPage}&n=${n}&src=${src}${extra}`);
    if(d && !d.error) cache.set(ck,d);
   }
   if(!d){meta.textContent='error: no response';return}
@@ -902,6 +916,9 @@ function applySrc(){
  });
  const fs=$('followsec'); if(fs) fs.style.display = hideRemote ? 'none' : (follows.length?'block':'none');
  if(hideRemote && viewMode==='favs'){viewMode='search';favbtn.classList.remove('on')}
+ const _noai=$('noaiwrap'), _rng=$('range');
+ if(_noai)_noai.style.display = hideRemote ? 'flex' : 'none';
+ if(_rng)_rng.style.display = hideRemote ? '' : 'none';
  $('exploresub').textContent = hideRemote
    ? 'rule34.xxx — remote booru'
    : 'Popular across the local archive';
@@ -924,6 +941,9 @@ $('navsrc').addEventListener('click',async ()=>{
   (rf&&rf.favs||[]).forEach(f=>remoteFavSet.add(f.uid));
  }catch(e){}
 });
+/* RANGE-UI: rule34-only filters */
+$('noai').addEventListener('change',()=>{noAI=$('noai').checked;run(true)});
+$('range').addEventListener('change',()=>{timeRange=$('range').value;run(true)});
 sortEl.addEventListener('change',()=>run(true));
 ratingEl.addEventListener('change',()=>run(true));
 ageEl.addEventListener('change',()=>run(true));

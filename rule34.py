@@ -359,9 +359,91 @@ def _post(r):
         "sample": r.get("sample_url") or r.get("preview_url") or "",
         "original": r.get("file_url") or "",
         "page": f"https://rule34.xxx/index.php?page=post&s=view&id={pid}",
-        "created_at": "",
+        # rule34 reports the upload time as `change`; keep both so the time
+        # window filter and the viewer can use it.
+        "created_at": str(r.get("change") or ""),
+        "_change": int(r.get("change") or 0),
         "is_manga": False,
     }
+
+
+# DATE-RANGE: rule34 has no date: search tag (date:>=<ts> errors). id ranges
+# exist but ids do not map cleanly to time — id 19200000 turned out to be NEWER
+# than 19300000 — so binary searching them would be unreliable and expensive.
+#
+# What does work: with sort:updated:desc the newest posts come first, so a page
+# is already time-ordered and a timestamp cutoff applies cleanly. For ranges
+# wider than one page the adapter pages forward until it passes the cutoff.
+#
+# AI filtering is exact and server-side: -ai_generated took a 100-post sample
+# with 53 AI matches down to zero, so it is a query tag, not a client-side guess.
+RANGES = {
+    "24h": 86400,
+    "1w": 7 * 86400,
+    "1m": 30 * 86400,
+    "3m": 90 * 86400,
+    "1y": 365 * 86400,
+}
+
+# Tag names that mean AI-generated on rule34.
+AI_TAGS = ("ai_generated", "ai-assist", "ai_generated_assist", "ai_assisted")
+
+
+def _with_filters(tags, exclude_ai):
+    """Append the AI exclusions to a rule34 query."""
+    parts = [tags.strip()] if tags and tags.strip() else []
+    if exclude_ai:
+        for t in AI_TAGS:
+            parts.append("-" + t)
+    return " ".join(p for p in parts if p)
+
+
+def search_range(tags, page=0, limit=42, sort="", exclude_ai=False,
+                 window="", timeout=25):
+    """Search with an optional AI exclusion and a relative time window.
+
+    window is one of RANGES (24h, 1w, 1m, 3m, 1y) or "" for no limit.
+    """
+    import time as _t
+    q_tags = _with_filters(tags, exclude_ai)
+
+    # A time window only means anything with newest-first ordering, so force it
+    # when the caller asked for random or supplied no sort.
+    eff_sort = sort or ""
+    if window and eff_sort not in ("date", "date_asc"):
+        eff_sort = "date"
+
+    if not window:
+        return search(q_tags, page=page, limit=limit, sort=eff_sort,
+                      timeout=timeout)
+
+    cutoff = int(_t.time()) - RANGES.get(window, 0)
+    out, seen, pages = [], set(), 0
+    p = max(0, int(page))
+    while len(out) < limit and pages < 6:
+        d = search(q_tags, page=p, limit=limit, sort=eff_sort, timeout=timeout)
+        batch = d.get("posts") or []
+        if not batch:
+            break
+        pages += 1
+        for x in batch:
+            ch = x.get("_change") or 0
+            if ch and ch < cutoff:
+                continue
+            if x["id"] in seen:
+                continue
+            seen.add(x["id"])
+            out.append(x)
+            if len(out) >= limit:
+                break
+        oldest = min((x.get("_change") or 0) for x in batch if x.get("_change"))
+        if oldest and oldest < cutoff:
+            break
+        p += 1
+
+    return {"posts": out[:limit], "returned": len(out[:limit]), "total": None,
+            "page": page, "source": "rule34", "window": window,
+            "exclude_ai": bool(exclude_ai)}
 
 
 def suggest(word, limit=10, timeout=15):

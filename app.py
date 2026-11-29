@@ -487,7 +487,13 @@ class H(BaseHTTPRequestHandler):
                     # Same response contract as the local search so the client
                     # cannot tell the two apart, apart from the source field.
                     t0 = time.time()
-                    d = R34.search(query, page=page, limit=per, sort=sort)
+                    # RANGE-EP: AI exclusion and relative time windows are
+                    # rule34-only concepts (its tag vocabulary), so they are
+                    # passed through to the adapter rather than the booru path.
+                    ex_ai = p.get("noai", ["0"])[0] in ("1", "true")
+                    window = (p.get("range", [""])[0] or "").strip().lower()
+                    d = R34.search_range(query, page=page, limit=per, sort=sort,
+                                         exclude_ai=ex_ai, window=window)
                     d["ms"] = round((time.time() - t0) * 1000, 1)
                     return self._send(200, json.dumps(d))
 

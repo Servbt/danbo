@@ -14,6 +14,7 @@ No crawling and no local storage: this is a search pass-through.
 """
 
 import json
+import re
 import os
 import time
 import urllib.parse
@@ -293,10 +294,24 @@ def search(tags, page=0, limit=42, sort="", timeout=25):
         time.sleep(1.2 * (attempt + 1))
 
     if not raw.strip():
-        raise Rule34Error(
-            "rule34 returned an empty response (rate limited — wait a moment "
-            "and try again)" if last_err is None else
-            f"rule34 request failed: {last_err}")
+        # EMPTY-VS-THROTTLE: rule34 answers 200 with an empty body in two very
+        # different cases — it is throttling us, or the tag simply does not exist
+        # on rule34. Reporting both as "rate limited" is actively misleading: a
+        # search for `etna_(disgaea)` (Danbooru's disambiguated spelling; rule34
+        # just calls it `etna`) looked like a rate limit and sent the reader to
+        # retry a query that can never match.
+        #
+        # Disambiguated tags are the common cause, so name that when present.
+        looks_disambiguated = re.search(r"\w+\(\w+\)", tags or "") is not None
+        if last_err is None:
+            if looks_disambiguated:
+                raise Rule34Error(
+                    "no results — rule34 rarely uses bracketed tag names like "
+                    "'name_(series)'; try the plain name instead")
+            raise Rule34Error(
+                "rule34 returned an empty response (rate limited or no such "
+                "tag — wait a moment and try again)")
+        raise Rule34Error(f"rule34 request failed: {last_err}")
 
     try:
         data = json.loads(raw)

@@ -263,6 +263,12 @@ body[data-src-theme="rule34"] select{border-color:var(--edge)}
     <div class="sub" id="fplist-sub"></div>
     <div class="followbar" id="fplist" style="flex-wrap:wrap;overflow:visible"></div>
   </div>
+  <!-- FOLLOW-GRID: the merged feed from every followed tag, newest first. -->
+  <div class="sec">
+    <h2>Latest from your follows</h2>
+    <div class="grid" id="fgrid"></div>
+    <div class="sub" id="fend" style="display:none">No more posts.</div>
+  </div>
 </div>
 
 <button id="top" title="back to top">↑</button>
@@ -648,6 +654,43 @@ q.addEventListener('search',()=>{
 });
 
 /* ---------------- follows ---------------- */
+/* FOLLOW-GRID: merged feed for the Following tab. */
+let fPosts=[], fIds=new Set(), fPage=0, fEnd=false, fLoading=false;
+
+async function fRun(reset){
+ if(fLoading) return;
+ if(reset){ fPage=0; fEnd=false; fPosts=[]; fIds.clear(); $('fgrid').innerHTML=''; }
+ if(fEnd) return;
+ fLoading=true; busy(1);
+ const grid=$('fgrid'), end=$('fend');
+ try{
+  const d=await api('/api/followfeed?page='+fPage+'&n=100');
+  if(d && d.error){ grid.innerHTML='<div class="sub">'+esc(d.error)+'</div>'; fEnd=true; return; }
+  const list=(d&&d.posts)||[];
+  let added=0;
+  list.forEach(p=>{
+   if(fIds.has(p.id)) return;
+   fIds.add(p.id); fPosts.push(p); added++;
+   grid.appendChild(card(p));
+  });
+  fPage++;
+  // an empty page, or fewer rows than a full page, means the feed is exhausted
+  if(!list.length || d.end || !added){ fEnd=true; end.style.display='block'; }
+  else end.style.display='none';
+ }catch(e){
+  grid.innerHTML='<div class="sub">Could not load your follows.</div>';
+  fEnd=true;
+ }finally{ fLoading=false; busy(-1); }
+}
+
+window.addEventListener('scroll',()=>{
+ // only page the follow grid while that tab is actually visible
+ const fp=$('followpage');
+ if(!fp || fp.style.display==='none' || fEnd || fLoading) return;
+ const m=scrollMetrics();
+ if(m.vh && m.full && (m.top+m.vh)>=(m.full-900)) fRun(false);
+},{passive:true});
+
 async function loadFollows(){
  const d=await api('/api/follows');
  follows=d.follows||[];
@@ -892,7 +935,7 @@ function showTab(t,noPush){
  }
  if(t==='search'){viewMode='search';}
  if(t==='favs'){viewMode='favs';favbtn.classList.add('on');run(true)}
- if(t==='follow'){loadFollows()}
+ if(t==='follow'){loadFollows();fRun(true)}
  if(t==='history'){loadHistory()}
  window.scrollTo({top:0});
  // Back should undo a tab switch

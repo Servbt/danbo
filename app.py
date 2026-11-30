@@ -723,6 +723,48 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send(200, json.dumps({"ok": False, "error": str(e)}))
 
+        if u.path == "/api/followfeed":
+            # FOLLOW-FEED-EP: posts from every followed tag, merged and paged.
+            try:
+                page = int(p.get("page", ["0"])[0] or 0)
+            except ValueError:
+                page = 0
+            try:
+                per = max(10, min(int(p.get("n", ["100"])[0] or 100), 100))
+            except ValueError:
+                per = 100
+            try:
+                con = db()
+                items = R.list_follows(con)
+                names = [it.get("name") for it in items if it.get("name")]
+                if not names:
+                    return self._send(200, json.dumps(
+                        {"posts": [], "total": 0, "end": True}))
+                # Quote each name so underscores and parentheses are treated as
+                # literal tokens rather than FTS syntax.
+                expr = " OR ".join('"' + n.replace('"', '""') + '"' for n in names)
+                off = max(0, page) * per
+                # Newest first, and bounded: an unbounded OR over many follows
+                # would sort the whole match set before taking a page.
+                pool = max(80000, (off + per) * 3)
+                sql = (f"SELECT {S.COLS} FROM (SELECT rowid FROM posts_fts "
+                       f"WHERE posts_fts MATCH ? ORDER BY rowid DESC LIMIT ?) f "
+                       f"JOIN posts p ON p.id = f.rowid "
+                       f"ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?")
+                rows = con.execute(sql, [expr, pool, per, off]).fetchall()
+                favs = fav_ids(con)
+                fs = follow_set(con)
+                out = [post_payload(con, r, favs, follows=fs) for r in rows]
+                return self._send(200, json.dumps({
+                    "posts": out,
+                    "total": None,
+                    "end": len(out) < per,
+                    "page": page,
+                }))
+            except Exception as e:
+                return self._send(200, json.dumps(
+                    {"posts": [], "error": str(e), "end": True}))
+
         if u.path == "/api/follows":
             try:
                 con = db()

@@ -288,6 +288,28 @@ nav button #navsrcic{width:21px;border:1px solid currentColor;border-radius:4px;
 }
 /* FULLSCREEN-VIEW: black, edge to edge, no page scroll. The image is contained so
    a tall comic page and a wide photo both fit without cropping. */
+/* HEART-BURST: centred, above the viewer and above full screen, ignored by
+   pointer events so it never eats a tap. */
+#heartburst{position:fixed;inset:0;z-index:300;display:flex;align-items:center;justify-content:center;
+ pointer-events:none;opacity:0}
+#heartburst svg{width:clamp(110px,26vw,190px);height:auto;filter:drop-shadow(0 6px 22px rgba(0,0,0,.55))}
+/* on: filled and pink. off: hollow outline in grey, so the two read differently
+   without needing to read anything. */
+#heartburst.on svg{color:#ff5d8f;fill:#ff5d8f;stroke:#ff5d8f}
+#heartburst.off svg{color:#cfcfcf;fill:none;stroke:#cfcfcf;stroke-width:1.8}
+#heartburst.burst{animation:heartburst .62s cubic-bezier(.2,.7,.3,1) forwards}
+@keyframes heartburst{
+ 0%{opacity:0;transform:scale(.55)}
+ 18%{opacity:1;transform:scale(1.12)}
+ 34%{transform:scale(.97)}
+ 62%{opacity:1;transform:scale(1)}
+ 100%{opacity:0;transform:scale(1.04)}
+}
+@media (prefers-reduced-motion: reduce){
+ #heartburst.burst{animation:heartfade .5s ease forwards}
+ @keyframes heartfade{0%{opacity:0}30%{opacity:1}100%{opacity:0}}
+}
+
 #fsview{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;
  background:#000;touch-action:pan-y pinch-zoom}
 #fsview[hidden]{display:none}
@@ -461,6 +483,9 @@ body[data-src-theme="rule34"]{
 <button id="top" title="back to top">↑</button>
 
 <!-- FULLSCREEN-VIEW: double-tap the image to open this; swipe to page. -->
+<!-- HEART-BURST: transient centre-screen feedback for favouriting. -->
+<div id="heartburst" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M20.3 4.8a5 5 0 0 0-7.1 0L12 6.1l-1.2-1.3a5 5 0 1 0-7.1 7.1L12 20l8.3-8.1a5 5 0 0 0 0-7.1Z"/></svg></div>
+
 <div id="fsview" hidden aria-hidden="true">
   <img id="fsimg" alt="">
   <div id="fsnotice"></div>
@@ -818,6 +843,19 @@ async function openFromTile(p, list){
  if(viewerPost===p&&view.classList.contains('open'))renderView();
 }
 
+/* HEART-BURST: pop a heart in the middle of the screen. Restarting the animation
+   on a rapid second tap needs the class removed and a reflow forced, otherwise the
+   browser treats it as already running. */
+function heartBurst(on){
+ const el=document.getElementById('heartburst');
+ if(!el) return;
+ el.classList.remove('burst');
+ el.classList.toggle('on',!!on);
+ el.classList.toggle('off',!on);
+ void el.offsetWidth;            // force reflow so the animation restarts
+ el.classList.add('burst');
+}
+
 async function toggleFav(id,btn,selectedPost){
  /* remote fav client — remote ids are prefixed (r34..., px...) and need their
     own table, so the source and a payload travel with the request */
@@ -846,6 +884,9 @@ async function toggleFav(id,btn,selectedPost){
  if(viewerPost?.id===id){
   viewerPost.fav=on;setViewerFavorite(on);
  }
+ /* HEART-BURST: only after the server confirmed, so it never reports a change
+    that failed. */
+ heartBurst(on);
  if(!remote){
   const st=await api('/api/stats');
   if(st&&st.favs!=null)favn.textContent=st.favs;

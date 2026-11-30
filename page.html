@@ -1157,7 +1157,7 @@ function autoplayVideo(v){
   });
  };
  if(v.readyState>=2) attempt();
- else v.addEventListener('canplay',attempt,{once:true});
+ else ['loadedmetadata','loadeddata','canplay','canplaythrough'].forEach(ev=>v.addEventListener(ev,attempt,{once:true}));
  // one retry after data arrives for the iOS case where canplay fired early
  setTimeout(()=>{ if(v.paused) attempt(); },900);
 }
@@ -1167,7 +1167,9 @@ function setStage(p){
  const ex=(p.ext||'').toLowerCase();
  stage.querySelectorAll('video').forEach(v=>{try{v.pause()}catch(e){}});
  const vid=stage.querySelector('video');
- if(ex==='mp4'||ex==='webm'){
+ /* UGOIRA-MAIN: a zip post is an archived animation; its playable form is the
+    .webm at the sample path, not the zip. */
+ if(ex==='mp4'||ex==='webm'||ex==='zip'){
   const mv = vid || document.createElement('video');
   mv.id='vimg';
   mv.controls=true; mv.loop=true; mv.playsInline=true;
@@ -1176,8 +1178,9 @@ function setStage(p){
   // preload='auto' (not 'metadata'): iOS refuses to begin playback on a video
   // whose data isn't loaded, which is why autoplay silently did nothing on a
   // phone while working in an emulated desktop viewport.
-  mv.preload='auto'; mv.poster=imgUrl(p.sample||p.thumb,p.id,'sample');
-  mv.src=imgUrl(p.original||p.sample,p.id,'original');
+  mv.preload='metadata'; mv.poster=imgUrl(p.thumb||p.sample,p.id,'thumb');
+  /* UGOIRA-MAIN: the zip cannot play; its webm sample can. */
+  mv.src = ex==='zip' ? imgUrl(p.sample,p.id,'sample') : imgUrl(p.original||p.sample,p.id,'original');
   if(!vid){ stage.insertBefore(mv, stage.querySelector('#vnext')); vimg.style.display='none'; }
   autoplayVideo(mv);
   return;

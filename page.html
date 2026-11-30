@@ -1958,6 +1958,18 @@ $('vimg').addEventListener('click',ev=>{
 });
 $('vimg').addEventListener('dblclick',fsopen);
 
+/* FS-DOUBLE-TAP-EXIT: the gesture is symmetric — double-tapping the full-screen
+   image returns to the normal view, the same way double-tapping the normal one
+   enters. Same 320ms window and 30px slop as the entry, so the two match. */
+let _fsTapLast=0,_fsTapX=0,_fsTapY=0;
+fsimg.addEventListener('click',ev=>{
+ const now=Date.now();
+ const near=Math.abs(ev.clientX-_fsTapX)<30&&Math.abs(ev.clientY-_fsTapY)<30;
+ if(now-_fsTapLast<320&&near){ _fsTapLast=0; fsclose(); return; }
+ _fsTapLast=now; _fsTapX=ev.clientX; _fsTapY=ev.clientY;
+});
+fsimg.addEventListener('dblclick',fsclose);
+
 /* Swipe to page — the same threshold and dominance test as the viewer. */
 let fsStart=null;
 fsview.addEventListener('touchstart',e=>{

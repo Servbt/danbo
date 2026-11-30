@@ -263,9 +263,20 @@ body[data-src-theme="rule34"] select{border-color:var(--edge)}
     <div class="sub" id="fplist-sub"></div>
     <div class="followbar" id="fplist" style="flex-wrap:wrap;overflow:visible"></div>
   </div>
-  <!-- FOLLOW-GRID: the merged feed from every followed tag, newest first. -->
+  <!-- FOLLOW-GRID: the merged feed from every followed tag. -->
   <div class="sec">
     <h2>Latest from your follows</h2>
+    <!-- FOLLOW-SORT-UI: same sort vocabulary as the rest of the site. -->
+    <div class="sub" style="display:flex;gap:8px;align-items:center;margin:6px 0 10px">
+      <label for="fsort" style="white-space:nowrap">Sort</label>
+      <select id="fsort">
+        <option value="date">Newest upload</option>
+        <option value="score">Top scored</option>
+        <option value="old">Oldest first</option>
+        <option value="fav">Most favorited</option>
+        <option value="random">Random</option>
+      </select>
+    </div>
     <div class="grid" id="fgrid"></div>
     <div class="sub" id="fend" style="display:none">No more posts.</div>
   </div>
@@ -671,7 +682,7 @@ async function fRun(reset){
  fLoading=true; busy(1);
  const grid=$('fgrid'), end=$('fend');
  try{
-  const d=await api('/api/followfeed?page='+fPage+'&n=100');
+  const d=await api('/api/followfeed?page='+fPage+'&n=100&sort='+encodeURIComponent(($('fsort')||{}).value||'date'));
   if(d && d.error){ grid.innerHTML='<div class="sub">'+esc(d.error)+'</div>'; fEnd=true; return; }
   const list=(d&&d.posts)||[];
   let added=0;
@@ -703,6 +714,13 @@ window.addEventListener('scroll',()=>{
  const m=scrollMetrics();
  if(m.vh && m.full && (m.top+m.vh)>=(m.full-900)) fRun(false);
 },{passive:true});
+
+/* FOLLOW-SORT-UI: changing sort restarts the feed from page 0. */
+const _fs=document.getElementById('fsort');
+if(_fs) _fs.addEventListener('change',()=>{
+ try{localStorage.setItem('danbo-fsort',_fs.value)}catch(e){}
+ fRun(true);
+});
 
 async function loadFollows(){
  const d=await api('/api/follows');
@@ -948,7 +966,17 @@ function showTab(t,noPush){
  }
  if(t==='search'){viewMode='search';}
  if(t==='favs'){viewMode='favs';favbtn.classList.add('on');run(true)}
- if(t==='follow'){loadFollows();fRun(true)}
+ if(t==='follow'){
+  /* FOLLOW-SORT-RESTORE: remember the chosen sort, so the tab keeps it open
+     the way the main sort control does. */
+  const _fs=document.getElementById('fsort');
+  if(_fs){
+   try{
+    const saved=localStorage.getItem('danbo-fsort');
+    if(saved && [..._fs.options].some(o=>o.value===saved)) _fs.value=saved;
+   }catch(e){}
+  }
+  loadFollows();fRun(true)}
  if(t==='history'){loadHistory()}
  window.scrollTo({top:0});
  // Back should undo a tab switch

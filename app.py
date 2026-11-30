@@ -10,6 +10,7 @@ Feature set rebuilt from the owner's previous UI:
   * images go through /img so the ?k= token actually gates them
 """
 import hashlib, json, os, random, re, sqlite3, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import random as RND
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from contextlib import closing
 
@@ -744,14 +745,39 @@ class H(BaseHTTPRequestHandler):
                 # literal tokens rather than FTS syntax.
                 expr = " OR ".join('"' + n.replace('"', '""') + '"' for n in names)
                 off = max(0, page) * per
-                # Newest first, and bounded: an unbounded OR over many follows
-                # would sort the whole match set before taking a page.
+                # FOLLOWFEED-SORTS: same sort vocabulary as /api/search.
+                sort = (p.get("sort", [""])[0] or "").strip().lower()
+                order_sql = {
+                    "score": "p.score DESC, p.id DESC",
+                    "date": "p.created_at DESC, p.id DESC",
+                    "new": "p.id DESC",
+                    "date_asc": "p.created_at ASC, p.id ASC",
+                    "old": "p.id ASC",
+                    "fav": "p.favs DESC, p.id DESC",
+                    "id": "p.id DESC",
+                }.get(sort, "p.created_at DESC, p.id DESC")
+                # Bounded: an unbounded OR over many follows would sort the whole
+                # match set before taking a page.
                 pool = max(80000, (off + per) * 3)
-                sql = (f"SELECT {S.COLS} FROM (SELECT rowid FROM posts_fts "
-                       f"WHERE posts_fts MATCH ? ORDER BY rowid DESC LIMIT ?) f "
-                       f"JOIN posts p ON p.id = f.rowid "
-                       f"ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?")
-                rows = con.execute(sql, [expr, pool, per, off]).fetchall()
+                if sort == "random":
+                    # RANDOM cannot be walked from an index; sampling the whole
+                    # match set would be a full sort. Draw a bounded pool and
+                    # shuffle it, same approach as /api/search.
+                    pool_sql = (f"SELECT {S.COLS} FROM (SELECT rowid FROM posts_fts "
+                                f"WHERE posts_fts MATCH ? ORDER BY rowid DESC LIMIT ?) f "
+                                f"JOIN posts p ON p.id = f.rowid")
+                    cand = con.execute(pool_sql, [expr, pool]).fetchall()
+                    RND.shuffle(cand)
+                    rows = cand[:per]
+                else:
+                    # ascending sorts need the oldest ids in the pool
+                    ascending = order_sql.endswith("ASC")
+                    dirn = "ASC" if ascending else "DESC"
+                    sql = (f"SELECT {S.COLS} FROM (SELECT rowid FROM posts_fts "
+                           f"WHERE posts_fts MATCH ? ORDER BY rowid {dirn} LIMIT ?) f "
+                           f"JOIN posts p ON p.id = f.rowid "
+                           f"ORDER BY {order_sql} LIMIT ? OFFSET ?")
+                    rows = con.execute(sql, [expr, pool, per, off]).fetchall()
                 favs = fav_ids(con)
                 fs = follow_set(con)
                 out = [post_payload(con, r, favs, follows=fs) for r in rows]

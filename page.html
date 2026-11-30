@@ -970,12 +970,7 @@ function applySrc(){
    ? 'rule34 tags…  (space = AND, sort:score)'
    : 'tags…  (space = AND, -tag = exclude, rating:s, score:>100)';
 }
-function setSrc(v,quiet){
- src = (v==='rule34') ? 'rule34' : 'danbo';
- try{localStorage.setItem('danbo-src',src)}catch(e){}
- applySrc();
- if(!quiet) run(true);
-}
+/* SRC-ORDER-HOIST: declared before any function that reads it. */
 /* R34VIDEO-UI: one table drives the label, the icon and the cycle order. */
 const SRC_ORDER = ['danbo','rule34','rule34video'];
 const SRC_META = {
@@ -983,6 +978,16 @@ const SRC_META = {
  rule34:     {label:'Rule34',       icon:'R'},
  rule34video:{label:'Rule34Video',  icon:'V'},
 };
+
+function setSrc(v,quiet){
+ /* SRC-VALIDATE: this used to be a two-way ternary, so any third source was
+    silently coerced back to 'danbo' — the cycle could never land on rule34video.
+    Validate against the known list instead of assuming two worlds. */
+ src = SRC_ORDER.includes(v) ? v : 'danbo';
+ try{localStorage.setItem('danbo-src',src)}catch(e){}
+ applySrc();
+ if(!quiet) run(true);
+}
 
 $('navsrc').addEventListener('click',async ()=>{
  /* cycle through every source instead of flipping between two */
@@ -1218,6 +1223,9 @@ function elsewhereLinks(tags,cats){
   // Pawchive archives FurAffinity/Patreon creators; it resolves the name to a
   // creator id server-side rather than taking tags.
   btns.push(`<a class="xsite" data-site="pawchive" data-tag="${esc(first)}" href="#" role="button">Pawchive</a>`);
+  // R34VIDEO-XSITE: rule34video is video-only and has no tag API, so this is a
+  // plain outbound search on their own site — same as Pawchive, not an in-app world.
+  btns.push(`<a class="xsite" data-site="rule34video" data-tag="${esc(first)}" href="#" role="button">Rule34Video</a>`);
   return `<div class="xrow"><span class="xname">${esc(first)}</span>${btns.join('')}</div>`;
  }).join('');
  return `<div class="xsec"><div class="xhdr">Find this artist elsewhere</div>${rows}</div>`;
@@ -1259,6 +1267,10 @@ function wireElsewhere(){
     ac.style.display = 'none';
     posts=[]; ids.clear();
     run(true, true);
+   }else if(site==='rule34video'){
+    // R34VIDEO-XSITE: their search path is /search/<hyphenated-slug>/.
+    const slug=tag.trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');
+    openExternal('https://rule34video.com/search/'+encodeURIComponent(slug)+'/');
    }else if(site==='pawchive'){
     // PAWCHIVE-REDIRECT: their own creators page, filtered by the artist name.
     openExternal('https://pawchive.pw/artists?q='+encodeURIComponent(tag));

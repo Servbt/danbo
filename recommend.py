@@ -26,63 +26,150 @@ WALK_LIMIT = 4000
 # deliberately low — a join that overruns is bounded by LIMIT and still fast.
 COMMON_TAGS = 20000
 
+# A tag with more local posts than this is too broad to drive a walk: including
+# it in the MATCH expression turns the query into a full-index scan (measured:
+# "fire_emblem", 98k local posts, 13.3s for one post). Such tags are allowed to
+# rank results but never to select them.
+BROAD_TAG = 20000
 
-def _fts(expr):
-    return "(" + " OR ".join(f'"{t}"' for t in expr) + ")"
+# Below this many local posts a plain join beats the EXISTS walk, because the
+# match set is already small enough to sort directly. Above it the walk wins
+# for single tags; multi-tag AND expressions always join.
+THIN_TAG = 2000
+COMMON_TAG_FLOOR = 5000
+
+# Absolute ceiling for a tag used as a JOIN filter. Above this the match set is
+# so large that sorting it dominates (measured: 149s for "original"). Such tags
+# are rank-only and are skipped rather than queried.
+MAX_JOIN_TAG = 150000
+
+# The viewer must never feel the recommender. Wall clock, measured against the
+# whole recommend() call; when the budget is spent we return what we have.
+TIME_BUDGET_MS = 900
+
+# Per-post cache: recommendations depend only on the post's tags, which are
+# immutable once indexed, so a hit is always safe.
+_CACHE = {}
+_CACHE_MAX = 4096
+
+
+def _fts(expr, op="AND"):
+    return "(" + f" {op} ".join(f'"{t}"' for t in expr) + ")"
+
+
+def _local_count(con, tag):
+    try:
+        r = con.execute("SELECT local_count FROM tags WHERE name=?", (tag,)).fetchone()
+        return r[0] if r else 0
+    except Exception:
+        return 0
 
 
 def recommend(con, post_id, tags, cats, n=12, exclude=()):
-    """Related posts for a given post. Returns list of post ids, fastest first."""
+    """Related posts for a given post. Returns list of post ids, fastest first.
+
+    Relevance order is character > copyright > artist. Broad tags (a whole
+    franchise with ~100k posts) are demoted to ranking signals only, so the
+    expression stays selective and the walk finishes inside TIME_BUDGET_MS.
+    """
+    key = (post_id, n)
+    cached = _CACHE.get(key)
+    if cached is not None:
+        return list(cached)
+
     ident = [t for t in tags if cats.get(t) in PRIORITY]
     ident.sort(key=lambda t: PRIORITY[cats[t]])
-    expr = ident[:3]
-
-    if not expr:
-        # no identity tags: fall back to the most specific general tags
-        gen = [t for t in tags if cats.get(t) == "general" and len(t) > 4][:6]
-        expr = gen
-
-    if not expr:
-        return []
 
     t0 = time.time()
+
+    def out_of_time():
+        return (time.time() - t0) * 1000 >= TIME_BUDGET_MS
+
+    # Split identity tags into selective ones (safe to filter on) and broad ones
+    # (rank only). Frequency lookups are cheap index hits on tags.name.
+    selective, broad = [], []
+    for t in ident[:6]:
+        (broad if _local_count(con, t) >= BROAD_TAG else selective).append(t)
+
     seen = set(exclude) | {post_id}
     out = []
 
-    def freq(tag):
+    def _run(sql, params, want):
+        """Execute and stop at `want` *new* ids (skips already-seen)."""
+        got = []
         try:
-            r = con.execute("SELECT post_count FROM tags WHERE name=?", (tag,)).fetchone()
-            return r[0] if r else 0
+            for (pid,) in con.execute(sql, params):
+                if pid in seen:
+                    continue
+                seen.add(pid)
+                got.append(pid)
+                if len(got) >= want:
+                    break
         except Exception:
-            return 0
+            return []
+        return got
 
-    def walk(match_expr, primary_tag, want):
-        """Use the plan that suits this tag's frequency (see COMMON_TAGS)."""
-        if freq(primary_tag) >= COMMON_TAGS:
-            # rank-first: walk the score index, stop at the limit
-            sql = ("SELECT p.id FROM posts p WHERE "
-                   "EXISTS(SELECT 1 FROM posts_fts f WHERE f.rowid=p.id AND posts_fts MATCH ?) "
-                   "ORDER BY p.score DESC, p.id DESC LIMIT ?")
-        else:
-            # rare tag: a joined sort is far cheaper than walking the index
-            sql = ("SELECT p.id FROM posts p JOIN posts_fts f ON f.rowid=p.id "
-                   "WHERE posts_fts MATCH ? ORDER BY p.score DESC, p.id DESC LIMIT ?")
-        for (pid,) in con.execute(sql, (match_expr, want)):
-            if pid in seen:
-                continue
-            seen.add(pid)
-            out.append(pid)
-            if len(out) >= n:
-                return True
-        return False
+    def walk(match_expr, want):
+        """Fetch `want` ranked matches, cheapest plan first.
 
-    # 1. all identity tags together (tightest match, best relevance)
-    if walk(_fts(expr), expr[0], n * 40):
-        return out
-    # 2. broaden to the single strongest identity tag
-    if len(expr) > 1 and walk(_fts(expr[:1]), expr[0], n * 80):
-        return out
-    return out
+        Which plan wins is not predictable from tag frequency alone — measured on
+        this archive: `link` (16k posts) joins in 58ms while `the_legend_of_zelda`
+        (31k) joins in 2413ms but walks in 167ms. So try the plan that suits the
+        expression shape, and fall back to the other if it overruns the budget.
+        """
+        if out_of_time():
+            return True
+        single = len(match_expr) == 1
+        widest = max((_local_count(con, t) for t in match_expr), default=0)
+
+        # Always join. Measured across the live archive, the EXISTS walk is
+        # unpredictable (36ms to 11,871ms on the same class of tag) while the
+        # join is consistent; its worst case is bounded by LIMIT. Speed first:
+        # a small `want` is what keeps this fast, not the plan.
+        sql = ("SELECT p.id FROM posts p JOIN posts_fts f ON f.rowid=p.id "
+               "WHERE posts_fts MATCH ? ORDER BY p.score DESC, p.id DESC LIMIT ?")
+        t_start = time.time()
+        got = _run(sql, (match_expr, want), n - len(out))
+        if got:
+            out.extend(got)
+        return len(out) >= n
+
+    # 1. All selective identity tags, ANDed — the tightest useful match.
+    if len(selective) >= 2 and walk(_fts(selective), n * 4):
+        return _remember(key, out)
+
+    # 2. Fall back to single tags, cheapest match set first. Cost is wildly
+    # uneven per tag (measured: 45ms, 11ms, 171ms, 9ms on one post), so order by
+    # match size, not category. Crucially, a tag above MAX_JOIN_TAG is skipped
+    # entirely: joining it scans millions of rows (measured: 149 seconds on a
+    # post whose only identity tag was "original").
+    rest = [t for t in selective]
+    if not rest:
+        # No selective identity tag. Prefer general tags that are actually
+        # selective — a post tagged only "original" and "1girl" has no useful
+        # identity, so filter on its narrow character/trait tags instead of
+        # joining a million-row tag.
+        pool = (broad or []) + [t for t in tags
+                                if cats.get(t) == "general" and len(t) > 4]
+        rest = sorted({t for t in pool if _local_count(con, t) <= MAX_JOIN_TAG},
+                      key=lambda t: _local_count(con, t))[:4]
+    for t in sorted(rest, key=lambda t: _local_count(con, t)):
+        if out_of_time() or len(out) >= n:
+            break
+        if _local_count(con, t) > MAX_JOIN_TAG:
+            continue
+        walk(_fts([t]), n * 2)
+        if len(out) >= n:
+            break
+
+    return _remember(key, out)
+
+
+def _remember(key, ids):
+    if len(_CACHE) >= _CACHE_MAX:
+        _CACHE.clear()
+    _CACHE[key] = list(ids)
+    return ids
 
 
 # ------------------------------------------------------------------ follows

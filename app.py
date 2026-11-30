@@ -9,7 +9,7 @@ Feature set rebuilt from the owner's previous UI:
   * top-scored default (the old build shipped newest, which looked wrong)
   * images go through /img so the ?k= token actually gates them
 """
-import hashlib, json, os, random, re, sqlite3, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import hashlib, json, os, random, re, sqlite3, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 import random as RND
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from contextlib import closing
@@ -209,6 +209,16 @@ _PAGE_CACHE = {"mtime": 0, "html": ""}
 # remote booru. Both speak the same UI contract so the whole app runs unchanged
 # against either — the search box, filters, paging and viewer stay the same.
 # R34VIDEO-NOCYCLE: rule34video is an outbound link, not an in-app search world.
+# UGOIRA-TRANSCODE: ffmpeg turns VP9 ugoira webm into H.264, which iOS can play.
+# env -i in start.sh leaves a minimal PATH, so resolve the bundled ffmpeg by
+# absolute path first and fall back to PATH lookup.
+_FF_CANDIDATES = [
+    os.path.expanduser("~/.hermes/tools/ffmpeg-9.0.1-linux-x64/bin/ffmpeg"),
+    "/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg",
+]
+FFMPEG = os.environ.get("DANBO_FFMPEG") or next(
+    (c for c in _FF_CANDIDATES if os.path.exists(c)), "ffmpeg")
+
 SRC_SWITCH = {"danbo", "rule34"}
 
 
@@ -883,8 +893,17 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 return self._send(200, "[]")
         if u.path == "/img":
-            return self._img(p.get("u", [""])[0], p.get("c", [""])[0],
-                             p.get("id", [""])[0], self.headers.get("Range"))
+            _url = p.get("u", [""])[0]
+            _kind = p.get("c", [""])[0]
+            _pid = p.get("id", [""])[0]
+            # UGOIRA-IMG-HOOK: a ugoira's playable source is VP9 webm, which iOS
+            # will not play reliably. Serve an H.264 copy instead; fall through to
+            # the normal proxy if conversion is not possible.
+            if _kind == "sample" and _url.endswith(".webm"):
+                _mp4 = self._ugoira_mp4(_pid, _url, self.headers.get("Range"))
+                if _mp4 is not None:
+                    return _mp4
+            return self._img(_url, _kind, _pid, self.headers.get("Range"))
         return self._send(404, json.dumps({"error": "not found"}))
 
     def _record_remote_view(self, uid, payload):
@@ -1085,6 +1104,90 @@ class H(BaseHTTPRequestHandler):
         return self._send(200, data, ctype,
                           {"Accept-Ranges": "bytes", "X-Danbo-Cache": "hit"},
                           cache="public, max-age=86400")
+
+    def _ugoira_mp4(self, post_id, url, rng=None):
+        """Serve an H.264 copy of a ugoira webm, transcoding once and caching.
+
+        UGOIRA-TRANSCODE: Danbooru compiles ugoira to VP9 webm, which iOS handles
+        unreliably. H.264 Constrained Baseline plays everywhere. Returns None if
+        it cannot be produced, so the caller can fall back to the original.
+        """
+        try:
+            key = hashlib.sha1(url.encode("utf-8")).hexdigest()
+            out_dir = os.path.join(MC.MEDIA, "ugoira")
+            out_path = os.path.join(out_dir, key + ".mp4")
+            if not (os.path.exists(out_path) and os.path.getsize(out_path) > 0):
+                src_path = os.path.join(out_dir, key + ".webm")
+                os.makedirs(out_dir, exist_ok=True)
+                # fetch the source once
+                if not (os.path.exists(src_path) and os.path.getsize(src_path) > 0):
+                    req = urllib.request.Request(url, headers={"User-Agent": UA})
+                    with urllib.request.urlopen(req, timeout=120) as r, \
+                            open(src_path + ".part", "wb") as f:
+                        f.write(r.read())
+                    os.replace(src_path + ".part", src_path)
+                # transcode next to it, then rename so a half-written file is
+                # never served
+                tmp = out_path + ".part"
+                cmd = [FFMPEG, "-y", "-loglevel", "error", "-i", src_path,
+                       # UGOIRA-EVEN-DIMS: H.264 requires even dimensions and some
+                       # ugoira are 700x525, which fails to encode at all.
+                       "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                       "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.1",
+                       "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an",
+                       # the .part suffix hides the container, so name the muxer
+                       "-f", "mp4", tmp]
+                subprocess.run(cmd, check=True, timeout=180,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                os.replace(tmp, out_path)
+                try:
+                    os.remove(src_path)   # the webm is no longer needed
+                except OSError:
+                    pass
+            return self._serve_file(out_path, rng, "video/mp4")
+        except Exception as e:
+            # surface the reason once, rather than silently falling back forever
+            print(f"ugoira transcode failed for {post_id}: {e}", flush=True)
+            return None
+
+    def _serve_file(self, path, rng, ctype):
+        """Serve a local file with Range support."""
+        try:
+            size = os.path.getsize(path)
+            start, end = 0, size - 1
+            code = 200
+            if rng:
+                m = re.match(r"bytes=(\d*)-(\d*)", rng)
+                if m:
+                    if m.group(1):
+                        start = int(m.group(1))
+                    if m.group(2):
+                        end = min(int(m.group(2)), size - 1)
+                    if start > end or start >= size:
+                        return self._send(416, b"", "text/plain",
+                                          extra={"Content-Range": f"bytes */{size}"})
+                    code = 206
+            length = end - start + 1
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "public, max-age=86400")
+            if code == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            with open(path, "rb") as f:
+                f.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = f.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            return True
+        except Exception:
+            return False
 
     def _proxy(self, url, rng=None, post_id=0, kind="thumb"):
         """Stream a CDN asset, honouring Range requests.

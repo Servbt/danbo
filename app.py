@@ -697,7 +697,12 @@ class H(BaseHTTPRequestHandler):
                 t0 = time.time()
                 tags = (r[11] or "").split()
                 cats = tag_cats(con, tags)
-                ids = R.recommend(con, pid, tags, cats, n=12)
+                excluded = [int(value) for value in p.get("exclude", [""])[0].split(",")[:12]
+                            if value.isdigit()]
+                ids = R.recommend(con, pid, tags, cats, n=12, exclude=excluded)
+                if len(ids) < 12 and excluded:
+                    ids.extend(R.recommend(con, pid, tags, cats, n=12-len(ids),
+                                           exclude=ids))
                 favs = fav_ids(con)
                 fs = follow_set(con)
                 out = []

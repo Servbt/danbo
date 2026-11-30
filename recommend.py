@@ -9,7 +9,7 @@ general tags) walk the score index rank-first, which stays fast because the
 index already provides the order. A bounded fallback prevents a rare tag from
 walking the whole archive (post 1 took 8697ms before bounding).
 """
-import sqlite3, time
+import random, sqlite3, time
 
 CATNAME = {0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "meta"}
 PRIORITY = {"character": 0, "copyright": 1, "artist": 2}
@@ -45,44 +45,38 @@ def recommend(con, post_id, tags, cats, n=12, exclude=()):
     if not expr:
         return []
 
-    t0 = time.time()
     seen = set(exclude) | {post_id}
-    out = []
+    weights = {"character": 7, "copyright": 4, "artist": 5, "general": 1}
+    source_tags = {t for t in tags if cats.get(t) in weights}
 
-    def freq(tag):
-        try:
-            r = con.execute("SELECT post_count FROM tags WHERE name=?", (tag,)).fetchone()
-            return r[0] if r else 0
-        except Exception:
-            return 0
+    try:
+        row = con.execute("SELECT post_count FROM tags WHERE name=?", (expr[0],)).fetchone()
+        frequency = row[0] if row else 0
+    except sqlite3.Error:
+        frequency = 0
 
-    def walk(match_expr, primary_tag, want):
-        """Use the plan that suits this tag's frequency (see COMMON_TAGS)."""
-        if freq(primary_tag) >= COMMON_TAGS:
-            # rank-first: walk the score index, stop at the limit
-            sql = ("SELECT p.id FROM posts p WHERE "
-                   "EXISTS(SELECT 1 FROM posts_fts f WHERE f.rowid=p.id AND posts_fts MATCH ?) "
-                   "ORDER BY p.score DESC, p.id DESC LIMIT ?")
-        else:
-            # rare tag: a joined sort is far cheaper than walking the index
-            sql = ("SELECT p.id FROM posts p JOIN posts_fts f ON f.rowid=p.id "
-                   "WHERE posts_fts MATCH ? ORDER BY p.score DESC, p.id DESC LIMIT ?")
-        for (pid,) in con.execute(sql, (match_expr, want)):
-            if pid in seen:
-                continue
-            seen.add(pid)
-            out.append(pid)
-            if len(out) >= n:
-                return True
-        return False
+    if frequency >= COMMON_TAGS:
+        sql = ("SELECT p.id, p.tags FROM posts p WHERE "
+               "EXISTS(SELECT 1 FROM posts_fts f WHERE f.rowid=p.id AND posts_fts MATCH ?) "
+               "ORDER BY p.score DESC, p.id DESC LIMIT ?")
+    else:
+        sql = ("SELECT p.id, p.tags FROM posts p JOIN posts_fts f ON f.rowid=p.id "
+               "WHERE posts_fts MATCH ? ORDER BY p.score DESC, p.id DESC LIMIT ?")
 
-    # 1. all identity tags together (tightest match, best relevance)
-    if walk(_fts(expr), expr[0], n * 40):
-        return out
-    # 2. broaden to the single strongest identity tag
-    if len(expr) > 1 and walk(_fts(expr[:1]), expr[0], n * 80):
-        return out
-    return out
+    candidates = []
+    for pid, candidate_tags in con.execute(sql, (_fts(expr), min(WALK_LIMIT, max(240, n * 30)))):
+        if pid in seen:
+            continue
+        overlap = source_tags.intersection(candidate_tags.split())
+        relevance = sum(weights[cats[t]] for t in overlap)
+        candidates.append((relevance, random.random(), pid))
+
+    # Sample among the strongest matches so repeated visits offer variety while
+    # identity overlap stays more important than popularity alone.
+    candidates.sort(reverse=True)
+    pool = candidates[:max(n * 3, n)]
+    pool.sort(key=lambda item: item[0] + random.uniform(0, 5), reverse=True)
+    return [pid for _, _, pid in pool[:n]]
 
 
 # ------------------------------------------------------------------ follows

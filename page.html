@@ -248,6 +248,10 @@ nav button #navsrcic{width:21px;border:1px solid currentColor;border-radius:4px;
 .vlinks a:hover{color:var(--v-accent);text-decoration-color:currentColor}
 .vlinks .srchost{color:var(--v-muted);font-size:.8rem;overflow-wrap:anywhere}
 #recsec{grid-column:1;border-top:1px solid var(--v-line);padding-top:17px}
+#recsec .rec-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#recrefresh{background:none;border:1px solid var(--v-line);border-radius:6px;color:var(--v-fg);
+ padding:7px 11px;cursor:pointer;font-size:12px}
+#recrefresh:hover{border-color:var(--acc)}
 #recsec .row{margin-top:12px;padding-inline:0}
 #recsec .tile .cap,#recsec .sub{color:var(--v-muted)}
 #recsec .tile img{border-color:var(--v-line)}
@@ -455,7 +459,8 @@ body[data-src-theme="rule34"]{
     </details>
    </aside>
    <section id="recsec" aria-labelledby="rechtml">
-    <h3 id="rechtml">Related posts</h3>
+    <div class="rec-heading"><h3 id="rechtml">Related posts</h3>
+     <button id="recrefresh" type="button" aria-label="Refresh related posts">↻ Refresh</button></div>
     <div class="row" id="recrow"></div>
    </section>
   </div>
@@ -1552,25 +1557,32 @@ strip.addEventListener('click',ev=>{
  if(button)step(Number(button.dataset.i)-curIdx);
 });
 
-let recCache=new Map();
-async function loadRecs(id){
+let recRequest=0;
+async function loadRecs(id,exclude=[]){
  const row=$('recrow');
  if(isRemotePost(viewerPost))return;
+ const request=++recRequest;
  row.textContent='Loading related posts…';
- let d=recCache.get(id);
- if(!d){
-  try{d=await api('/api/recs?id='+id)}catch(e){d=null}
-  if(d&&!d.error)recCache.set(id,d);
- }
- if(viewerPost?.id!==id||!view.classList.contains('open'))return;
+ let d;
+ try{d=await api('/api/recs?id='+encodeURIComponent(id)+'&exclude='+encodeURIComponent(exclude.join(',')))}catch(e){d=null}
+ if(request!==recRequest||viewerPost?.id!==id||!view.classList.contains('open'))return;
  const list=(d?.posts||[]).filter(p=>p.id!==id);
  if(!list.length){row.textContent=d&&!d.error?'No related posts found.':'Related posts unavailable.';return}
  row.replaceChildren();
  const ctx='rec:'+id;
  recPosts.set(ctx,list);
  viewPosts[ctx]=list;
- list.forEach(p=>{p._ctx=ctx;row.appendChild(tile(p,'#'+p.id))});
+ const sourceTags=new Set(viewerPost.tags||[]);
+ list.forEach(p=>{
+  p._ctx=ctx;
+  const shared=(p.tags||[]).filter(t=>sourceTags.has(t));
+  const identity=shared.find(t=>['character','artist','copyright'].includes((p.tagcats||[])[p.tags.indexOf(t)]));
+  row.appendChild(tile(p,identity?identity.replace(/_/g,' '):shared.length?shared[0].replace(/_/g,' '):'#'+p.id));
+ });
 }
+$('recrefresh').addEventListener('click',()=>{
+ if(viewerPost)loadRecs(viewerPost.id,(recPosts.get('rec:'+viewerPost.id)||[]).map(p=>p.id));
+});
 
 /* GRID_SNAPSHOT: the grid list must survive a round-trip through a rec list,
    so keep a private copy of the last real grid rather than trusting `posts`. */

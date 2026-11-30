@@ -65,6 +65,11 @@ button{color:inherit}
 #filterpanel{padding-bottom:16px}
 .filters{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:flex-end;border-top:1px solid var(--edge);padding-top:14px}
 .filter-field{display:grid;gap:4px;font-size:12px;color:var(--dim);font-weight:600}
+/* RESET-FILTERS-CSS: sits with the controls, visually secondary to them. */
+.filter-reset{align-self:end;justify-self:start;padding:8px 14px;font-size:13px;font-weight:650;
+ border:1px solid var(--edge);border-radius:9px;background:transparent;color:var(--fg);cursor:pointer}
+.filter-reset:hover{border-color:var(--acc);color:var(--acc)}
+.filter-reset:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 #hdr .filters select{color:var(--fg);border:1px solid var(--edge);background:var(--card);border-radius:4px;
  min-height:38px;padding:0 8px;font-size:14px;font-weight:500}
 #hdr #noai{min-height:38px}
@@ -383,6 +388,8 @@ body[data-src-theme="rule34"]{
    <option value="1y">Last year</option>
   </select></div>
   <button id="noai" type="button" aria-pressed="false" style="display:none">Hide AI posts</button>
+  <!-- RESET-FILTERS: restore every filter to its default in one tap. -->
+  <button id="filterreset" type="button" class="filter-reset">Reset filters</button>
   </div>
   <div id="meta"></div>
  </div>
@@ -944,6 +951,22 @@ function syncHeader(){
  filterBtn.toggleAttribute('data-active',active>0);
  filterBtn.setAttribute('aria-label',active?'Filters, '+active+' active':'Filters');
 }
+/* RESET-FILTERS: put every filter back to its default and reload once.
+   The search text and the source are left alone — they are not filters. */
+const filterReset=$('filterreset');
+if(filterReset) filterReset.addEventListener('click',()=>{
+ sortEl.value='score';
+ ratingEl.value='';
+ ageEl.value='';
+ noAI=false;
+ const b=$('noai');
+ if(b){ b.classList.remove('on'); b.setAttribute('aria-pressed','false');
+        b.style.background=''; b.style.color=''; b.style.borderColor=''; }
+ saveFilters();
+ syncHeader();
+ run(true);
+});
+
 filterBtn.addEventListener('click',()=>setFiltersOpen(filterPanel.hidden));
 $('hdr').addEventListener('keydown',e=>{
  if(e.key==='Escape'&&!e.defaultPrevented&&!filterPanel.hidden){

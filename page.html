@@ -236,6 +236,17 @@ nav button #navsrcic{width:21px;border:1px solid currentColor;border-radius:4px;
  color:var(--v-ink);overflow-wrap:anywhere}
 #vbyline{margin:9px 0 0;color:var(--v-muted);font-size:.9rem;overflow-wrap:anywhere}
 #vbyline:empty{display:none}
+/* INFO-COLLAPSE: a quiet disclosure control, not a button competing with the
+   title. The marker is replaced with a caret that rotates on open. */
+#infodetails{margin-top:10px;border-top:1px solid var(--v-line);padding-top:10px}
+#infosummary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:7px;
+ color:var(--v-muted);font-size:.82rem;font-weight:650;letter-spacing:.02em;padding:2px 0;user-select:none}
+#infosummary::-webkit-details-marker{display:none}
+#infosummary::after{content:'▾';font-size:.85em;transition:transform .18s ease}
+#infodetails[open] #infosummary::after{transform:rotate(180deg)}
+#infosummary:hover{color:var(--v-ink)}
+#infodetails[open] #infosummary{margin-bottom:10px}
+
 .vfacts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 12px;
  margin:22px 0 0;padding:17px 0;border-block:1px solid var(--v-line)}
 .vfacts:empty{display:none}
@@ -552,12 +563,18 @@ body[data-src-theme="rule34"]{
    <aside class="vinfo" aria-labelledby="vtitle">
     <p class="vsource" id="vsource"></p>
     <h2 id="vtitle"></h2>
-    <p id="vbyline"></p>
-    <dl class="vfacts" id="vchips"></dl>
-    <div class="vlinks" id="vlinks"></div>
-    <details id="tagsec" open>
-     <summary id="vtagslabel">Tags</summary>
-     <div class="tags" id="vtags"></div>
+    <!-- INFO-COLLAPSE: everything below the title folds away by default, so the
+         source label and post title stay visible but the page is not swallowed
+         by facts, links and tags. -->
+    <details id="infodetails">
+     <summary id="infosummary">Show details</summary>
+     <p id="vbyline"></p>
+     <dl class="vfacts" id="vchips"></dl>
+     <div class="vlinks" id="vlinks"></div>
+     <details id="tagsec" open>
+      <summary id="vtagslabel">Tags</summary>
+      <div class="tags" id="vtags"></div>
+     </details>
     </details>
    </aside>
    <section id="recsec" aria-labelledby="rechtml">
@@ -1056,6 +1073,21 @@ if(filterReset) filterReset.addEventListener('click',()=>{
  syncHeader();
  run(true);
 });
+
+/* INFO-COLLAPSE: remember whether the reader keeps details open. Collapsed by
+   default; only a deliberate expand is remembered. */
+const infodetails=document.getElementById('infodetails');
+if(infodetails){
+ try{ if(localStorage.getItem('danbo-info-open')==='1') infodetails.open=true; }catch(e){}
+ infodetails.addEventListener('toggle',()=>{
+  const sum=document.getElementById('infosummary');
+  if(sum) sum.textContent=infodetails.open?'Hide details':'Show details';
+  try{ localStorage.setItem('danbo-info-open',infodetails.open?'1':'0'); }catch(e){}
+ });
+ // set the label to match the restored state
+ const sum0=document.getElementById('infosummary');
+ if(sum0) sum0.textContent=infodetails.open?'Hide details':'Show details';
+}
 
 filterBtn.addEventListener('click',()=>setFiltersOpen(filterPanel.hidden));
 $('hdr').addEventListener('keydown',e=>{

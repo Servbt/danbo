@@ -211,7 +211,11 @@ nav button #navsrcic{width:21px;border:1px solid currentColor;border-radius:4px;
  /* BIGGER-DETAIL: raise the ceiling; a wide screen can now fill it. */
  width:100%;height:clamp(380px,82vh,1180px);height:clamp(380px,82svh,1180px);
  overflow:hidden;background:var(--v-mat);border:1px solid var(--v-line);border-radius:12px;touch-action:pan-y pinch-zoom}
-.vstage img,.vstage video{display:block;max-width:100%;max-height:100%;object-fit:contain}
+/* IOS-CALLOUT-OFF: iOS shows its own "Save Image / Copy" sheet on a long press,
+   which is exactly the gesture used for favouriting. `-webkit-touch-callout:none`
+   is the only property that suppresses it; user-select alone does not. */
+.vstage img,.vstage video{display:block;max-width:100%;max-height:100%;object-fit:contain;
+ user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-user-drag:none}
 .vstage video{width:100%;height:100%;background:#101010}
 .varrow{position:absolute;z-index:2;top:50%;transform:translateY(-50%);width:44px;height:44px;
  border-color:#ffffff3d;border-radius:50%;background:#211f1ed9;color:white}
@@ -313,7 +317,8 @@ nav button #navsrcic{width:21px;border:1px solid currentColor;border-radius:4px;
 #fsview{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;
  background:#000;touch-action:pan-y pinch-zoom}
 #fsview[hidden]{display:none}
-#fsview img{display:block;max-width:100%;max-height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none}
+#fsview img{display:block;max-width:100%;max-height:100%;object-fit:contain;
+ user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-user-drag:none}
 #fsclose{position:absolute;top:calc(10px + env(safe-area-inset-top));right:calc(10px + env(safe-area-inset-right));
  width:44px;height:44px;border-radius:50%;border:1px solid #ffffff3d;background:#000000b3;color:#fff;
  font-size:18px;line-height:1;cursor:pointer}
@@ -2040,9 +2045,22 @@ function makeTapGestures(){
  };
 }
 
+/* IOS-CONTEXTMENU: belt and braces. The CSS callout rule handles most of it, but
+   iOS still fires a contextmenu on a long press over an <img> in some versions,
+   and Safari on macOS shows its own menu on right-click. Cancelling the event
+   suppresses both. Scoped to the two images: text elsewhere still gets the normal
+   copy/paste behaviour. */
+['vimg','fsimg'].forEach(id=>{
+ const el=document.getElementById(id);
+ if(!el) return;
+ el.addEventListener('contextmenu',ev=>ev.preventDefault());
+ el.addEventListener('dragstart',ev=>ev.preventDefault());
+});
+
 const tapGestures=makeTapGestures();
 tapGestures.attach($('vimg'), fsopen,
  ()=>{ if(posts[curIdx]) toggleFav(posts[curIdx].id, null); });
+
 
 /* FS-DOUBLE-TAP-EXIT: the gesture is symmetric — double-tapping the full-screen
    image returns to the normal view, the same way double-tapping the normal one

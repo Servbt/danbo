@@ -183,7 +183,8 @@ _PAGE_CACHE = {"mtime": 0, "html": ""}
 # Sites the UI can switch between. "danbo" is the local archive; "rule34" is a
 # remote booru. Both speak the same UI contract so the whole app runs unchanged
 # against either — the search box, filters, paging and viewer stay the same.
-SRC_SWITCH = {"danbo", "rule34", "rule34video"}
+# R34VIDEO-NOCYCLE: rule34video is an outbound link, not an in-app search world.
+SRC_SWITCH = {"danbo", "rule34"}
 
 
 def _coerce_ts(v):
@@ -500,19 +501,6 @@ class H(BaseHTTPRequestHandler):
                 # Favourites are a local concept with a merged store, so they are
                 # served identically whichever world the search is pointed at.
                 # Only /api/search is delegated to rule34.
-                if pick_source(p) == "rule34video" and u.path != "/api/favs":
-                    # R34VIDEO-SOURCE: video-only, no API. Same response contract
-                    # as the other sources so the client treats it normally.
-                    t0 = time.time()
-                    try:
-                        d = R34V.search(query, page=page, limit=per, sort=sort)
-                    except R34V.Rule34VideoError as e:
-                        return self._send(200, json.dumps(
-                            {"posts": [], "error": str(e), "ms": 0,
-                             "source": "rule34video"}))
-                    d["ms"] = round((time.time() - t0) * 1000, 1)
-                    return self._send(200, json.dumps(d))
-
                 if pick_source(p) == "rule34" and u.path != "/api/favs":
                     # Same response contract as the local search so the client
                     # cannot tell the two apart, apart from the source field.

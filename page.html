@@ -263,6 +263,13 @@ nav button #navsrcic{width:21px;border:1px solid currentColor;border-radius:4px;
 #view .tag.copyright{color:#cfb9e1}#view .tag.meta{color:#ccd3d7}
 #view .tag:hover,#view .tag.followed{border-color:currentColor}
 .tag .fu{font-size:.7rem;margin-left:5px;opacity:.75}
+/* FOLLOW-TAP: the ⊕ is a distinct target with its own hit area, so it is
+   hittable with a thumb without making the whole pill ambiguous. */
+.tag .fu{display:inline-flex;align-items:center;justify-content:center;
+ min-width:18px;min-height:18px;padding:0 2px;margin-left:4px;border-radius:5px;
+ cursor:pointer;touch-action:manipulation}
+.tag .fu:hover{background:#ffffff1f}
+.tag.followed .fu{opacity:1}
 .vlinks{display:flex;flex-wrap:wrap;align-items:center;gap:6px 15px;margin-top:15px}
 .vlinks:empty{display:none}
 .vlinks a{display:inline-flex;align-items:center;min-height:32px;color:var(--v-ink);
@@ -1703,6 +1710,14 @@ function renderView(p=posts[curIdx]){
 
 vtags.querySelectorAll('.tag').forEach(b=>{
   b.addEventListener('click',ev=>{
+   /* FOLLOW-TAP: the ⊕ is a button of its own. Tapping it follows; tapping
+      anywhere else in the pill searches. Without this, mobile had no way to
+      follow at all — the old handler was right-click only. */
+   if(ev.target.closest('.fu')){
+    ev.preventDefault(); ev.stopPropagation();
+    toggleFollow(b.dataset.c,b.dataset.t,b);
+    return;
+   }
    if(ev.shiftKey||ev.metaKey||ev.ctrlKey||ev.altKey){
     toggleFollow(b.dataset.c,b.dataset.t,b);
     return;

@@ -498,7 +498,14 @@ function card(p){
   <div class="badge">${esc((p.rating||'g').toUpperCase())} · #${p.id}</div>`}
   ${_isVid?'<div class="vidbadge">▶</div>':''}
   <button class="heart${p.fav?' on':''}" data-id="${p.id}" title="favourite">♥</button>`;
- a.querySelector('img').addEventListener('click',()=>openView(p.id));
+ /* CARD-CLICK-ALL: the handler used to sit on the <img> alone, so tapping the
+    badge, the padding or any gap in a card did nothing. Bind to the card itself;
+    the heart already stops propagation, so favouriting still works. */
+ a.addEventListener('click',ev=>{
+  if(ev.target.closest('.heart')) return;   // heart has its own handler
+  ev.preventDefault();
+  openView(p.id, p._ctx);
+ });
  a.querySelector('.heart').addEventListener('click',ev=>{
   ev.preventDefault();ev.stopPropagation();toggleFav(p.id,ev.currentTarget);
  });
@@ -671,8 +678,14 @@ async function fRun(reset){
   list.forEach(p=>{
    if(fIds.has(p.id)) return;
    fIds.add(p.id); fPosts.push(p); added++;
-   grid.appendChild(card(p));
+   /* FOLLOW-CLICK: tag each card with the follow feed as its context, and keep
+      that list registered. openView() looks the post up in a list — without this
+      it searched the home `posts` array, did not find a followed post, and
+      returned silently, so nothing was clickable. */
+   p._ctx = 'follow';
+   if(grid) grid.appendChild(card(p));
   });
+  if(fPosts.length) viewPosts['follow'] = fPosts;
   fPage++;
   // an empty page, or fewer rows than a full page, means the feed is exhausted
   if(!list.length || d.end || !added){ fEnd=true; end.style.display='block'; }

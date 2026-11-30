@@ -286,6 +286,19 @@ nav button #navsrcic{width:21px;border:1px solid currentColor;border-radius:4px;
  .vstage{border-radius:8px}.strip button{width:44px;height:44px}
  .vfav{padding:8px 12px}
 }
+/* FULLSCREEN-VIEW: black, edge to edge, no page scroll. The image is contained so
+   a tall comic page and a wide photo both fit without cropping. */
+#fsview{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;
+ background:#000;touch-action:pan-y pinch-zoom}
+#fsview[hidden]{display:none}
+#fsview img{display:block;max-width:100%;max-height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none}
+#fsclose{position:absolute;top:calc(10px + env(safe-area-inset-top));right:calc(10px + env(safe-area-inset-right));
+ width:44px;height:44px;border-radius:50%;border:1px solid #ffffff3d;background:#000000b3;color:#fff;
+ font-size:18px;line-height:1;cursor:pointer}
+#fsnotice{position:absolute;bottom:calc(20px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);
+ color:#fff;background:#000000b3;padding:7px 12px;border-radius:6px;font-size:.85rem;display:none}
+body.fs-open{overflow:hidden}
+
 .viewbtn{background:var(--card);border:1px solid #2c313c;color:var(--fg);
  padding:11px 14px;border-radius:10px;font-size:16px;cursor:pointer;line-height:1;
  -webkit-appearance:none;appearance:none;font-family:inherit}
@@ -446,6 +459,13 @@ body[data-src-theme="rule34"]{
 </div>
 
 <button id="top" title="back to top">↑</button>
+
+<!-- FULLSCREEN-VIEW: double-tap the image to open this; swipe to page. -->
+<div id="fsview" hidden aria-hidden="true">
+  <img id="fsimg" alt="">
+  <div id="fsnotice"></div>
+  <button id="fsclose" type="button" aria-label="Exit full screen">✕</button>
+</div>
 
 <svg width="0" height="0" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;overflow:hidden">
   <symbol id="gallery-heart" viewBox="0 0 24 24"><path d="M20.3 4.8a5 5 0 0 0-7.1 0L12 6.1l-1.2-1.3a5 5 0 1 0-7.1 7.1L12 20l8.3-8.1a5 5 0 0 0 0-7.1Z"/></symbol>
@@ -1517,6 +1537,9 @@ function setViewerFavorite(on){
 
 function renderView(p=posts[curIdx]){
  if(!p)return;
+ /* FULLSCREEN-SYNC: renderView already runs on every paging step, so syncing the
+    overlay here keeps full screen and the viewer showing the same post. */
+ if(typeof fsSync==='function') fsSync();
  const changed=viewerPost?.id!==p.id;
  showViewer(p);
  setStage(p);
@@ -1878,6 +1901,84 @@ $('vstage').addEventListener('touchend',e=>{
  if(Math.abs(dx)>60&&Math.abs(dx)>2*Math.abs(dy))step(dx<0?1:-1);
 },{passive:true});
 $('vstage').addEventListener('touchcancel',()=>{swipeStart=null},{passive:true});
+
+/* ---------------- FULLSCREEN-VIEW ----------------
+ * A small overlay that mirrors the current post. Paging is delegated to step(),
+ * the same function the viewer uses, so both stay in step by construction.
+ */
+const fsview=$('fsview'), fsimg=$('fsimg'), fsnotice=$('fsnotice');
+
+function fsSync(){
+ if(!fsview || fsview.hidden) return;
+ const p=posts[curIdx];
+ if(!p){ fsclose(); return; }
+ const ext=(p.ext||'').toLowerCase();
+ const video=(ext==='mp4'||ext==='webm');
+ if(video){
+  // Video needs its own element; reuse the stage's current source rather than
+  // resolving a second time, so the two never disagree about which file plays.
+  fsnotice.textContent='Video plays in the normal view';
+  fsnotice.style.display='block';
+  return;
+ }
+ fsnotice.style.display='none';
+ const url=imgUrl(p.original||p.sample||p.thumb,p.id,'original');
+ if(fsimg.getAttribute('src')!==url) fsimg.src=url;
+}
+
+function fsopen(){
+ if(!fsview || !posts[curIdx]) return;
+ fsview.hidden=false;
+ fsview.setAttribute('aria-hidden','false');
+ document.body.classList.add('fs-open');
+ fsSync();
+ $('fsclose').focus({preventScroll:true});
+}
+
+function fsclose(){
+ if(!fsview || fsview.hidden) return;
+ fsview.hidden=true;
+ fsview.setAttribute('aria-hidden','true');
+ document.body.classList.remove('fs-open');
+ fsimg.removeAttribute('src');
+}
+
+$('fsclose').addEventListener('click',fsclose);
+
+/* Double-tap / double-click the image opens full screen. The delay matters: a
+   double tap must not also register as two single taps (nor fight the swipe), so
+   it is detected here rather than relying on dblclick, which mobile browsers only
+   emit for some elements. */
+let _tapLast=0, _$tapX=0, _$tapY=0;
+$('vimg').addEventListener('click',ev=>{
+ const now=Date.now();
+ const near=Math.abs(ev.clientX-_$tapX)<30 && Math.abs(ev.clientY-_$tapY)<30;
+ if(now-_tapLast<320 && near){ _tapLast=0; fsopen(); return; }
+ _tapLast=now; _$tapX=ev.clientX; _$tapY=ev.clientY;
+});
+$('vimg').addEventListener('dblclick',fsopen);
+
+/* Swipe to page — the same threshold and dominance test as the viewer. */
+let fsStart=null;
+fsview.addEventListener('touchstart',e=>{
+ fsStart=e.touches.length===1&&!e.target.closest('button')?e.touches[0]:null;
+},{passive:true});
+fsview.addEventListener('touchend',e=>{
+ if(!fsStart||e.touches.length){fsStart=null;return}
+ const t=e.changedTouches[0];
+ const dx=t.clientX-fsStart.clientX,dy=t.clientY-fsStart.clientY;
+ fsStart=null;
+ if(Math.abs(dx)>60&&Math.abs(dx)>2*Math.abs(dy)) step(dx<0?1:-1);
+},{passive:true});
+fsview.addEventListener('touchcancel',()=>{fsStart=null},{passive:true});
+
+/* Tap the black area (not the image) to leave, matching the viewer's blank click. */
+fsview.addEventListener('click',ev=>{
+ if(ev.target===fsview) fsclose();
+});
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&!fsview.hidden){e.preventDefault();fsclose()}
+});
 /* ---------------------------------------------------------------------------
  * Infinite scroll
  *

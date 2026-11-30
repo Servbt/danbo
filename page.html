@@ -1993,34 +1993,49 @@ $('fsclose').addEventListener('click',fsclose);
 /* TAP-GESTURES: one counter serves both the viewer image and the full-screen
    image, so tap count / position / timing behave identically in each.
    tapCount: 1 = nothing yet, 2 = double (pending), 3 = triple (favourite). */
+/* TAP-GESTURES: double tap toggles full screen, long press favourites.
+   Shared by the viewer image and the full-screen image so both behave the same.
+
+   LONGPRESS-FAV: this replaced a triple tap. The triple forced the double to wait
+   out a window before firing, which made full screen feel laggy; a hold is a
+   different gesture rather than a longer count, so the double can fire
+   immediately again. */
 function makeTapGestures(){
- const TAP_MS=320, TAP_SLOP=30;
- let last=0, x=0, y=0, count=0, timer=null;
+ const TAP_MS=320, TAP_SLOP=30;      // double tap
+ const HOLD_MS=500, HOLD_SLOP=12;    // long press
+ let last=0, x=0, y=0, count=0;
  return {
-  attach(el,onDouble,onTriple){
+  attach(el,onDouble,onHold){
+   let holdTimer=null, holdX=0, holdY=0, held=false;
+
+   const cancelHold=()=>{ if(holdTimer){ clearTimeout(holdTimer); holdTimer=null; } };
+
+   el.addEventListener('pointerdown',ev=>{
+    if(ev.button!=null && ev.button!==0) return;   // right/middle click
+    cancelHold(); held=false;
+    holdX=ev.clientX; holdY=ev.clientY;
+    holdTimer=setTimeout(()=>{ holdTimer=null; held=true; onHold(); }, HOLD_MS);
+   });
+   el.addEventListener('pointermove',ev=>{
+    if(!holdTimer) return;
+    // moving more than a few px means a swipe or a scroll, not a hold
+    if(Math.hypot(ev.clientX-holdX, ev.clientY-holdY)>HOLD_SLOP) cancelHold();
+   });
+   el.addEventListener('pointerup',cancelHold);
+   el.addEventListener('pointercancel',()=>{ cancelHold(); held=false; });
+   el.addEventListener('pointerleave',cancelHold);
+
    el.addEventListener('click',ev=>{
+    // a completed hold already acted; swallow the click that follows the release
+    if(held){ held=false; return; }
     const now=Date.now();
     const near=Math.abs(ev.clientX-x)<TAP_SLOP && Math.abs(ev.clientY-y)<TAP_SLOP;
     if(now-last>TAP_MS || !near){ count=0; }
     last=now; x=ev.clientX; y=ev.clientY;
     count++;
-    if(count===3){
-     // third tap inside the window: cancel the pending double, favourite
-     clearTimeout(timer); timer=null; count=0;
-     onTriple();
-     return;
-    }
-    if(count===2){
-     // hold the double action briefly so a third tap can still win
-     clearTimeout(timer);
-     timer=setTimeout(()=>{ timer=null; count=0; onDouble(); }, TAP_MS);
-    }
+    if(count===2){ count=0; onDouble(); }
    });
-   /* dblclick is kept for desktop, where it is reliable; it fires before the
-      timer would, so cancel the pending action to avoid doing it twice. */
-   el.addEventListener('dblclick',()=>{
-    if(timer){ clearTimeout(timer); timer=null; count=0; onDouble(); }
-   });
+   el.addEventListener('dblclick',ev=>{ ev.preventDefault(); });
   }
  };
 }

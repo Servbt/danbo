@@ -2024,10 +2024,15 @@ function fsSync(){
   return;
  }
  fsnotice.style.display='none';
- /* FS-USE-SAMPLE: the sample rendition, not the original. Full screen is no
-    bigger than the viewer, and the original is routinely many megabytes —
-    starting that download on every swipe is what made paging feel slow. */
- const url=imgUrl(p.sample||p.thumb||p.original,p.id,'sample');
+ /* FS-GIF-ANIMATED: for a GIF the sample is a static JPG — a single frame — so
+    full screen showed a still picture. The animation only exists in the original
+    file, so GIFs use that and everything else uses the sample.
+    FS-USE-SAMPLE: the sample is the display rendition; the original is routinely
+    many megabytes, and downloading it per swipe is what made paging slow. */
+ const isGif=(ext==='gif');
+ const url=isGif
+   ? imgUrl(p.original||p.sample||p.thumb,p.id,'original')
+   : imgUrl(p.sample||p.thumb||p.original,p.id,'sample');
  if(fsimg.getAttribute('src')!==url) fsimg.src=url;
  fsFavSync();
 }

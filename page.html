@@ -161,6 +161,7 @@ border-radius:50%;font-size:18px;cursor:pointer;display:none;z-index:15}
 /* source toggle lives in the bottom nav; it tints with the palette */
 #navsrc .ic{font-weight:700}
 #navsrc.r34{color:#aae5a4}
+#navsrc.r34v{color:#7fb2e8}
 
 /* video marker on a grid card */
 .vidbadge{position:absolute;left:6px;bottom:6px;background:#000a;color:#fff;
@@ -187,6 +188,16 @@ body[data-src-theme="rule34"]{
   --meta:#9aa4b2;
   --edge:#27392d;
 }
+/* R34VIDEO-THEME: rule34video's own darker palette — a cool slate so the three
+   worlds are distinguishable at a glance while all staying dark. */
+body[data-src-theme="rule34video"]{
+  color-scheme:dark;
+  --bg:#0d1014; --fg:#e6ebf1; --dim:#93a0ad; --card:#151a21;
+  --acc:#7fb2e8; --amber:#c9dcef; --edge:#26303a; --soft:#1b222a;
+  --general:#7fb2e8; --artist:#e0805f; --character:#5fb8b0;
+  --copyright:#b291d8; --meta:#93a0ad;
+}
+
 body[data-src-theme="rule34"] #navsrc{
   background:#2f5c37;border-color:#4f8a5b;color:#dff5dc;
 }
@@ -922,7 +933,8 @@ $('underscorebtn').addEventListener('click',()=>{
 /* Apply the palette for whatever is displayed. Called AFTER a load
    completes, never before, so the colour change lands with the content. */
 function applyTheme(){
- const want = src==='rule34' ? 'rule34' : 'danbo';
+ /* R34VIDEO-UI: each world carries its own palette hook on <body>. */
+ const want = src==='rule34' ? 'rule34' : src==='rule34video' ? 'rule34video' : 'danbo';
  if(document.body.getAttribute('data-src-theme')!==want){
   document.body.setAttribute('data-src-theme',want);
  }
@@ -930,14 +942,17 @@ function applyTheme(){
 function applySrc(){
  const _b=$('navsrc');
  if(_b){
-  _b.lastChild.textContent = src==='rule34' ? 'Rule34' : 'Danbo';
-  const _i=$('navsrcic'); if(_i)_i.textContent = src==='rule34' ? 'R' : 'D';
+  /* data-id kept so the label node is addressable regardless of markup changes */
+  const meta = SRC_META[src] || SRC_META.danbo;
+  _b.lastChild.textContent = meta.label;
+  const _i=$('navsrcic'); if(_i)_i.textContent = meta.icon;
   _b.classList.toggle('r34', src==='rule34');
+  _b.classList.toggle('r34v', src==='rule34video');
  }
  // Favourites, follows and history are LOCAL concepts; they would be empty and
  // misleading while pointing at a remote site, so they are hidden rather than
  // shown broken.
- const hideRemote = src==='rule34';
+ const hideRemote = src==='rule34' || src==='rule34video';
  // favourites now work in both worlds (remote favourites have their own table)
  // but follows and history remain local-only concepts.
  ['navfollow'].forEach(id=>{
@@ -961,8 +976,18 @@ function setSrc(v,quiet){
  applySrc();
  if(!quiet) run(true);
 }
+/* R34VIDEO-UI: one table drives the label, the icon and the cycle order. */
+const SRC_ORDER = ['danbo','rule34','rule34video'];
+const SRC_META = {
+ danbo:      {label:'Danbo',        icon:'D'},
+ rule34:     {label:'Rule34',       icon:'R'},
+ rule34video:{label:'Rule34Video',  icon:'V'},
+};
+
 $('navsrc').addEventListener('click',async ()=>{
- setSrc(src==='rule34'?'danbo':'rule34');
+ /* cycle through every source instead of flipping between two */
+ const i = SRC_ORDER.indexOf(src);
+ setSrc(SRC_ORDER[(i + 1) % SRC_ORDER.length]);
  try{
   const rf=await api('/api/remote-favs');
   remoteFavSet.clear();

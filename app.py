@@ -19,6 +19,7 @@ import search as S
 import pixiv as PIX
 import pixivfeed as PXF
 import rule34 as R34
+import rule34video as R34V
 import r34tagcache as TC
 import recommend as R
 import mediacache as MC
@@ -182,7 +183,7 @@ _PAGE_CACHE = {"mtime": 0, "html": ""}
 # Sites the UI can switch between. "danbo" is the local archive; "rule34" is a
 # remote booru. Both speak the same UI contract so the whole app runs unchanged
 # against either — the search box, filters, paging and viewer stay the same.
-SRC_SWITCH = {"danbo", "rule34"}
+SRC_SWITCH = {"danbo", "rule34", "rule34video"}
 
 
 def _coerce_ts(v):
@@ -499,6 +500,19 @@ class H(BaseHTTPRequestHandler):
                 # Favourites are a local concept with a merged store, so they are
                 # served identically whichever world the search is pointed at.
                 # Only /api/search is delegated to rule34.
+                if pick_source(p) == "rule34video" and u.path != "/api/favs":
+                    # R34VIDEO-SOURCE: video-only, no API. Same response contract
+                    # as the other sources so the client treats it normally.
+                    t0 = time.time()
+                    try:
+                        d = R34V.search(query, page=page, limit=per, sort=sort)
+                    except R34V.Rule34VideoError as e:
+                        return self._send(200, json.dumps(
+                            {"posts": [], "error": str(e), "ms": 0,
+                             "source": "rule34video"}))
+                    d["ms"] = round((time.time() - t0) * 1000, 1)
+                    return self._send(200, json.dumps(d))
+
                 if pick_source(p) == "rule34" and u.path != "/api/favs":
                     # Same response contract as the local search so the client
                     # cannot tell the two apart, apart from the source field.
@@ -1009,6 +1023,12 @@ class H(BaseHTTPRequestHandler):
         elif url.startswith("https://i.pximg.net/"):
             # pximg is hotlink-protected: without this Referer it returns 403.
             referer = "https://www.pixiv.net/"
+        elif (url.startswith("https://rule34video.com/contents/")
+              or url.startswith("https://rule34video.com/get_file/")
+              or url.startswith("https://rule34video.com/videos/")):
+            # R34VIDEO-SOURCE: same origin for thumbnails, preview clips and
+            # streams; it serves without a Referer.
+            referer = "https://rule34video.com/"
         elif (url.startswith("https://api-cdn.rule34.xxx/")
               # videos live on a separate host; without it every mp4 was a 400
               or url.startswith("https://api-cdn-mp4.rule34.xxx/")

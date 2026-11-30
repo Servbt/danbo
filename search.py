@@ -431,8 +431,11 @@ def urls(md5, ext, w, h):
     if not md5:
         return None
     a, b = md5[0:2], md5[2:4]
+    # UGOIRA-WEBM: a ugoira's sample is a .webm (the compiled animation), not a
+    # jpg. Everything else keeps the jpg sample.
+    sample_ext = "webm" if (ext or "").lower() == "zip" else "jpg"
     d = {"original": f"https://cdn.donmai.us/original/{a}/{b}/{md5}.{ext}",
-         "sample": f"https://cdn.donmai.us/sample/{a}/{b}/sample-{md5}.jpg"}
+         "sample": f"https://cdn.donmai.us/sample/{a}/{b}/sample-{md5}.{sample_ext}"}
     for size in (180, 360, 720):
         e = "webp" if size == 720 else "jpg"
         d[f"thumb{size}"] = f"https://cdn.donmai.us/{size}x{size}/{a}/{b}/{md5}.{e}"

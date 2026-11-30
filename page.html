@@ -1588,9 +1588,15 @@ function showViewer(p){
 function setStage(p){
  const stage=$('vstage'), notice=$('vnotice');
  const ext=(p.ext||'').toLowerCase();
- const video=ext==='mp4'||ext==='webm';
+ /* UGOIRA-PLAYS: a zip post is an archived animation whose playable form is the
+    .webm at the sample path — the original is a zip of frames. Treating it as a
+    video is what makes it play instead of showing a still. */
+ const ugoira=ext==='zip';
+ const video=ext==='mp4'||ext==='webm'||ugoira;
  const original=video||ext==='gif';
  const url=original?(p.original||p.sample||p.thumb):(p.sample||p.thumb||p.original);
+ /* for ugoira the zip itself is not playable, so prefer the webm sample */
+ const mediaUrl=ugoira?(p.sample||p.thumb):url;
  const key=JSON.stringify([p.id,url,video]);
  if(stage.dataset.media===key)return;
  stage.dataset.media=key;
@@ -1606,8 +1612,10 @@ function setStage(p){
   mv.controls=true;mv.loop=true;mv.playsInline=true;mv.preload='auto';
   mv.setAttribute('playsinline','');mv.setAttribute('webkit-playsinline','');
   mv.setAttribute('aria-label',p.title||'Video for post '+(p.src_id||p.id));
-  if(p.sample||p.thumb) mv.poster=imgUrl(p.sample||p.thumb,p.id,'sample');
-  mv.src=imgUrl(url,p.id,'original');
+  if(p.sample||p.thumb) mv.poster=imgUrl(p.thumb||p.sample,p.id,'thumb');
+  /* UGOIRA-PLAYS: use the .webm at the sample path for a zip post; the original
+     is a zip of frames and cannot play. */
+  mv.src = ugoira ? imgUrl(p.sample,p.id,'sample') : imgUrl(url,p.id,'original');
   mv.addEventListener('error',()=>{if(mv.isConnected)notice.textContent='Video unavailable'});
   mv.addEventListener('playing',()=>{notice.textContent=''});
   stage.insertBefore(mv,notice);

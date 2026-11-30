@@ -157,6 +157,27 @@ def source_safe(src, tags=None):
     return bool(h) and any(h == d or h.endswith("." + d) for d in SAFE_SOURCE_HOSTS)
 
 
+PIXIV_IMG = re.compile(
+    r"^https?://i\.pximg\.net/(?:img-original|img-master|c/\d+x\d+[^/]*)/(?:img/)?"
+    r"(?:[^/]+/)*?(\d+)_p(\d+)(?:_[a-z0-9]+)?\.[a-z0-9]+$", re.I)
+
+
+def pixiv_artwork_url(src):
+    """Artwork page for a Pixiv CDN image URL, or '' if it is not one.
+
+    i.pximg.net is Pixiv's image host; a link to it is a raw file behind a
+    hotlink check, not something a person wants to open. The artwork id and page
+    are in the filename (333821_p0.gif -> /artworks/333821), so map it back.
+    """
+    m = PIXIV_IMG.match((src or "").strip())
+    if not m:
+        return ""
+    art, page = m.group(1), int(m.group(2))
+    if page <= 0:
+        return f"https://www.pixiv.net/artworks/{art}"
+    return f"https://www.pixiv.net/artworks/{art}#{page}"
+
+
 def post_payload(con, r, favs, big=False, follows=None):
     """One post's full payload, including per-tag categories and all URLs."""
     ur = S.urls(r[2], r[3], r[5], r[6]) or {}
@@ -169,6 +190,9 @@ def post_payload(con, r, favs, big=False, follows=None):
         "source": r[10] or "", "tags": tags,
         "source_host": source_host(r[10] or ""),
         "source_safe": source_safe(r[10] or "", tags),
+        # PIXIV-SOURCE-LINK-PAYLOAD: when the source is a bare Pixiv CDN image,
+        # give the UI the artwork page instead so the link is worth clicking.
+        "source_page": pixiv_artwork_url(r[10] or ""),
         "tagcats": [cats.get(t, "general") for t in tags],
         "thumb": ur.get("thumb720" if big else "thumb360") or ur.get("thumb180") or "",
         "sample": ur.get("sample") or ur.get("thumb720") or "",

@@ -1949,26 +1949,51 @@ $('fsclose').addEventListener('click',fsclose);
    double tap must not also register as two single taps (nor fight the swipe), so
    it is detected here rather than relying on dblclick, which mobile browsers only
    emit for some elements. */
-let _tapLast=0, _$tapX=0, _$tapY=0;
-$('vimg').addEventListener('click',ev=>{
- const now=Date.now();
- const near=Math.abs(ev.clientX-_$tapX)<30 && Math.abs(ev.clientY-_$tapY)<30;
- if(now-_tapLast<320 && near){ _tapLast=0; fsopen(); return; }
- _tapLast=now; _$tapX=ev.clientX; _$tapY=ev.clientY;
-});
-$('vimg').addEventListener('dblclick',fsopen);
+/* TAP-GESTURES: one counter serves both the viewer image and the full-screen
+   image, so tap count / position / timing behave identically in each.
+   tapCount: 1 = nothing yet, 2 = double (pending), 3 = triple (favourite). */
+function makeTapGestures(){
+ const TAP_MS=320, TAP_SLOP=30;
+ let last=0, x=0, y=0, count=0, timer=null;
+ return {
+  attach(el,onDouble,onTriple){
+   el.addEventListener('click',ev=>{
+    const now=Date.now();
+    const near=Math.abs(ev.clientX-x)<TAP_SLOP && Math.abs(ev.clientY-y)<TAP_SLOP;
+    if(now-last>TAP_MS || !near){ count=0; }
+    last=now; x=ev.clientX; y=ev.clientY;
+    count++;
+    if(count===3){
+     // third tap inside the window: cancel the pending double, favourite
+     clearTimeout(timer); timer=null; count=0;
+     onTriple();
+     return;
+    }
+    if(count===2){
+     // hold the double action briefly so a third tap can still win
+     clearTimeout(timer);
+     timer=setTimeout(()=>{ timer=null; count=0; onDouble(); }, TAP_MS);
+    }
+   });
+   /* dblclick is kept for desktop, where it is reliable; it fires before the
+      timer would, so cancel the pending action to avoid doing it twice. */
+   el.addEventListener('dblclick',()=>{
+    if(timer){ clearTimeout(timer); timer=null; count=0; onDouble(); }
+   });
+  }
+ };
+}
+
+const tapGestures=makeTapGestures();
+tapGestures.attach($('vimg'), fsopen,
+ ()=>{ if(posts[curIdx]) toggleFav(posts[curIdx].id, null); });
 
 /* FS-DOUBLE-TAP-EXIT: the gesture is symmetric — double-tapping the full-screen
    image returns to the normal view, the same way double-tapping the normal one
    enters. Same 320ms window and 30px slop as the entry, so the two match. */
-let _fsTapLast=0,_fsTapX=0,_fsTapY=0;
-fsimg.addEventListener('click',ev=>{
- const now=Date.now();
- const near=Math.abs(ev.clientX-_fsTapX)<30&&Math.abs(ev.clientY-_fsTapY)<30;
- if(now-_fsTapLast<320&&near){ _fsTapLast=0; fsclose(); return; }
- _fsTapLast=now; _fsTapX=ev.clientX; _fsTapY=ev.clientY;
-});
-fsimg.addEventListener('dblclick',fsclose);
+/* Same gestures in full screen: double returns to the viewer, triple favourites. */
+tapGestures.attach(fsimg, fsclose,
+ ()=>{ if(posts[curIdx]) toggleFav(posts[curIdx].id, null); });
 
 /* Swipe to page — the same threshold and dominance test as the viewer. */
 let fsStart=null;

@@ -1557,8 +1557,13 @@ vtags.querySelectorAll('.tag').forEach(b=>{
  // Sources are the artist's original page, often long-dead. Never auto-link an
  // unverified host: squatted domains redirect to spam. Show the hostname as
  // text, and only make known image hosts clickable.
+ /* PIXIV-SOURCE-LINK-UI: an i.pximg.net source is Pixiv's CDN — the bare file,
+    behind a hotlink check. The payload now carries the artwork page for those, so
+    link there and label it Pixiv rather than showing the raw CDN hostname. */
+ const _srcHref=p.source_page||p.source;
+ const _srcLabel=p.source_page?'Pixiv':p.source_host;
  const srcLink=p.source_safe
-  ? `<a href="${esc(p.source)}" target="_blank" rel="noopener noreferrer">${esc(p.source_host)} ↗</a>`
+  ? `<a href="${esc(_srcHref)}" target="_blank" rel="noopener noreferrer">${esc(_srcLabel)} ↗</a>`
   : p.source_host?`<span class="srchost">${esc(p.source_host)}</span>`:'';
  vlinks.innerHTML=(p.page?`<a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer">${source} post ↗</a>`:'')+
   (p.original?`<a href="${esc(p.original)}" target="_blank" rel="noopener noreferrer">Original file ↗</a>`:'')+

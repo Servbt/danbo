@@ -1988,7 +1988,10 @@ function fsSync(){
   return;
  }
  fsnotice.style.display='none';
- const url=imgUrl(p.original||p.sample||p.thumb,p.id,'original');
+ /* FS-USE-SAMPLE: the sample rendition, not the original. Full screen is no
+    bigger than the viewer, and the original is routinely many megabytes —
+    starting that download on every swipe is what made paging feel slow. */
+ const url=imgUrl(p.sample||p.thumb||p.original,p.id,'sample');
  if(fsimg.getAttribute('src')!==url) fsimg.src=url;
  fsFavSync();
 }

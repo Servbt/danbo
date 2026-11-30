@@ -279,7 +279,11 @@ def search(con, q, sort=None, page=0, limit=None):
                 con.execute("CREATE TEMP TABLE IF NOT EXISTS _m (id INTEGER PRIMARY KEY)")
                 con.execute("DELETE FROM _m")
                 con.executemany("INSERT OR IGNORE INTO _m VALUES (?)", [(i,) for i in ids])
-                sql = (f"SELECT {COLS} FROM _m JOIN posts p ON p.id = _m.id "
+                # MATERIALISE-FORCE: CROSS JOIN, not JOIN. Plain JOIN let SQLite
+                # scan idx_posts_score across the whole archive probing _m per
+                # row, which never finished once a filter rejected most rows.
+                # CROSS JOIN makes the small temp table drive the join.
+                sql = (f"SELECT {COLS} FROM _m CROSS JOIN posts p ON p.id = _m.id "
                        f"WHERE 1=1{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
                 rows = con.execute(sql, args + [LIM, off]).fetchall()
             except BaseException:

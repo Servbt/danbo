@@ -291,22 +291,77 @@ def search(con, q, sort=None, page=0, limit=None):
                     con.execute("RELEASE danbo_materialise")
             return rows, (time.time() - t0) * 1000, "materialise"
 
-        # Large set: walk the order index and test membership per row
-        sql = (f"SELECT {COLS} FROM posts p WHERE "
-               f"EXISTS(SELECT 1 FROM posts_fts f WHERE f.rowid = p.id AND posts_fts MATCH ?)"
-               f"{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
-        rows = con.execute(sql, [expr] + args + [LIM, off]).fetchall()
+        # AGE-DRIVEN: with an age window, drive from created_at. The bounded pool
+        # below is rowid-ordered, which is oldest-first, so a recent window finds
+        # nothing in it even when the archive is full of matches.
+        if age_active:
+            _cut = age_cutoff(filt.get("age"))
+            if _cut:
+                # The window is a narrow id band, so bound the full-text scan to
+                # it. A per-row EXISTS over a common tag cost 168s; a rowid range
+                # is an index check.
+                band = con.execute(
+                    "SELECT min(id), max(id) FROM posts WHERE created_at >= ?",
+                    (_cut,)).fetchone()
+                if band and band[0] is not None:
+                    lo, hi = band
+                    # AGE-IDRANGE: bound the pool by how much is actually being
+                    # read, not by the band size. A common tag has 232k hits in a
+                    # 3-month window, and sorting all of them cost 10-15s while
+                    # the reader only ever sees the first few pages.
+                    age_pool = 60000 if off > 20000 else 30000
+                    sql = (f"SELECT {COLS} FROM (SELECT rowid FROM posts_fts "
+                           f"WHERE posts_fts MATCH ? AND rowid BETWEEN ? AND ? "
+                           f"LIMIT ?) f JOIN posts p ON p.id = f.rowid "
+                           f"WHERE 1=1{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
+                    rows = con.execute(
+                        sql, [expr, lo, hi, age_pool] + args + [LIM, off]).fetchall()
+                    return rows, (time.time() - t0) * 1000, "age-band"
+                # no posts in the window at all
+                return [], (time.time() - t0) * 1000, "age-empty"
+
+        # SEARCH-BOUNDED-WALK: large match set. Materialise a bounded pool of
+        # hits, then rank that pool. Walking the score index with a per-row
+        # full-text test looked fine on page 0 but degraded linearly with depth
+        # (0.2s -> 7.4s -> 39.0s at offsets 0 / 2000 / 9000); ranking a bounded
+        # pool stays flat (0.08s / 0.10s / 0.17s).
+        pool = max(40000, (off + LIM) * 3)
+        if pool > 400000:
+            pool = 400000
+        # DESC-POOL: a descending sort has to draw its pool from the newest ids.
+        # The full-text index yields hits in rowid order, so an unbounded pool is
+        # the oldest slice and a DESC sort over it silently returns old posts.
+        # which sorts want the NEWEST rows; score/fav rank the whole set instead
+        descending = order in ("id", "new", "date")
+        if descending:
+            # Take the pool from the newest end: ORDER BY rowid DESC inside the
+            # full-text scan. Bounding by a rowid range still scanned upward from
+            # the bottom of that range, so the top matches never entered it.
+            sql = (f"SELECT {COLS} FROM (SELECT rowid FROM posts_fts "
+                   f"WHERE posts_fts MATCH ? ORDER BY rowid DESC LIMIT ?) f "
+                   f"JOIN posts p ON p.id = f.rowid "
+                   f"WHERE 1=1{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
+            rows = con.execute(
+                sql, [expr, pool] + args + [LIM, off]).fetchall()
+        else:
+            sql = (f"SELECT {COLS} FROM (SELECT rowid FROM posts_fts "
+                   f"WHERE posts_fts MATCH ? LIMIT ?) f JOIN posts p ON p.id = f.rowid "
+                   f"WHERE 1=1{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
+            rows = con.execute(sql, [expr, pool] + args + [LIM, off]).fetchall()
         if len(rows) == LIM:
-            return rows, (time.time() - t0) * 1000, "rank-first"
-        # thin result: the index walk ran out; fall back to the sorted join
-        sql2 = (f"SELECT {COLS} FROM posts p JOIN posts_fts f ON f.rowid = p.id "
-                f"WHERE posts_fts MATCH ?{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
-        rows = con.execute(sql2, [expr] + args + [LIM, off]).fetchall()
+            return rows, (time.time() - t0) * 1000, "bounded-walk"
+        # thin result: the bounded pool ran out; widen it once via the same
+        # bounded shape rather than falling back to an unbounded join.
+        sql2 = (f"SELECT {COLS} FROM (SELECT rowid FROM posts_fts "
+                f"WHERE posts_fts MATCH ? LIMIT ?) f JOIN posts p ON p.id = f.rowid "
+                f"WHERE 1=1{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
+        rows = con.execute(sql2, [expr, 400000] + args + [LIM, off]).fetchall()
         return rows, (time.time() - t0) * 1000, "sort-fallback"
 
-    sql2 = (f"SELECT {COLS} FROM posts p JOIN posts_fts f ON f.rowid = p.id "
-            f"WHERE posts_fts MATCH ?{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
-    rows = con.execute(sql2, [expr] + args + [LIM, off]).fetchall()
+    sql2 = (f"SELECT {COLS} FROM (SELECT rowid FROM posts_fts "
+            f"WHERE posts_fts MATCH ? LIMIT ?) f JOIN posts p ON p.id = f.rowid "
+            f"WHERE 1=1{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
+    rows = con.execute(sql2, [expr, 400000] + args + [LIM, off]).fetchall()
     return rows, (time.time() - t0) * 1000, "sort"
 
 

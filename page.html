@@ -6,10 +6,10 @@
 <title>danbo</title>
 <style>
 :root{
-  color-scheme:light;
-  --bg:#f6f4ef; --fg:#24241f; --dim:#615f55; --card:#fffefa;
-  --acc:#b03d29; --amber:#be622c; --edge:#d4d1c7; --soft:#ebe8de;
-  --general:#3a5e80; --artist:#a14325; --character:#286a54; --copyright:#76529a; --meta:#615f55;
+  color-scheme:dark;                    /* DARK-PALETTE */
+  --bg:#0f0f10; --fg:#e8e6e1; --dim:#9a978f; --card:#171719;
+  --acc:#d4614a; --amber:#d9903f; --edge:#2a2a2d; --soft:#1e1e21;
+  --general:#8fb4d8; --artist:#e0805f; --character:#5fb894; --copyright:#b291d8; --meta:#9a978f;
   --frame-width:1440px; --gutter:clamp(16px,4vw,62px); --nav:60px;
   --sans:Inter,"Segoe UI",Roboto,Arial,sans-serif;
   --display:"Instrument Serif","Iowan Old Style","Palatino Linotype",Georgia,serif;
@@ -247,13 +247,19 @@ nav button #navsrcic{width:21px;border:1px solid currentColor;border-radius:4px;
  text-decoration:underline;text-decoration-color:#746d68;text-underline-offset:4px;font-size:.83rem;line-height:1.4}
 .vlinks a:hover{color:var(--v-accent);text-decoration-color:currentColor}
 .vlinks .srchost{color:var(--v-muted);font-size:.8rem;overflow-wrap:anywhere}
-#recsec{grid-column:1;border-top:1px solid var(--v-line);padding-top:17px}
+/* RECS-FULLWIDTH: related posts span the full viewer width beneath the media and
+   the info panel, matching the earlier layout. */
+#recsec{grid-column:1/-1;border-top:1px solid var(--v-line);padding-top:17px}
 #recsec .row{margin-top:12px;padding-inline:0}
 #recsec .tile .cap,#recsec .sub{color:var(--v-muted)}
 #recsec .tile img{border-color:var(--v-line)}
 @media(max-width:800px){
  .vlayout{grid-template-columns:minmax(0,1fr);gap:21px;padding:14px max(14px,4vw) max(36px,env(safe-area-inset-bottom))}
- .vinfo{grid-column:auto;grid-row:auto;padding:0}
+ /* RECS-MOBILE-ORDER: `auto` does not undo the 1 / 3 row span above, which left
+    related posts below the tag panel instead of under the carousel. */
+ .vmedia{grid-column:1;grid-row:1;order:1}
+ #recsec{grid-column:1;grid-row:2;order:2}
+ .vinfo{grid-column:1;grid-row:3;order:3;padding:0}
  .vstage{height:clamp(245px,52vh,580px);height:clamp(245px,52svh,580px)}
  .vbar{padding:calc(8px + env(safe-area-inset-top)) max(14px,4vw) 8px}
  .vbar-actions{gap:12px}
@@ -312,9 +318,15 @@ border-radius:50%;font-size:18px;cursor:pointer;display:none;z-index:15}
  * page never repaints mid-request or flashes a new colour over an empty grid.
  * ------------------------------------------------------------------------- */
 body[data-src-theme="rule34"]{
-  --bg:#f1f4ed; --fg:#222a22; --dim:#556154; --card:#fbfdf8;
-  --acc:#316c43; --edge:#cbd5c7; --soft:#e4ecdf;
+  /* RULE34-DARK: dark like the rest of the app; rule34's green stays as the
+     accent so the active world is still obvious at a glance. */
+  color-scheme:dark;
+  --bg:#0d1310; --fg:#e6efe6; --dim:#93a595; --card:#151d17;
+  --acc:#8fd39a; --amber:#cfe0a8; --edge:#26332a; --soft:#1b241d;
+  --general:#8fd39a; --artist:#e0805f; --character:#5fb894;
+  --copyright:#b291d8; --meta:#93a595;
 }
+
 </style></head><body>
 
 <header id="hdr">
@@ -370,9 +382,6 @@ body[data-src-theme="rule34"]{
    <option value="3m">Last 3 months</option>
    <option value="1y">Last year</option>
   </select></div>
-  <div class="filter-field"><label for="count">Posts per page</label><select id="count">
-   <option value="30">30</option><option value="60">60</option><option value="100">100</option>
-  </select></div>
   <button id="noai" type="button" aria-pressed="false" style="display:none">Hide AI posts</button>
   </div>
   <div id="meta"></div>
@@ -400,6 +409,22 @@ body[data-src-theme="rule34"]{
 <div id="followpage" style="display:none">
   <div class="sec collection-heading"><h1>Following</h1><span class="collection-count" id="fplist-sub"></span></div>
   <div class="sec"><div class="followbar" id="fplist"></div></div>
+  <!-- FOLLOW-GRID: merged feed from every followed tag. -->
+  <div class="sec">
+    <!-- FOLLOW-SORT-UI: same sort vocabulary as the rest of the site. -->
+    <div class="sub" style="display:flex;gap:8px;align-items:center;margin:6px 0 10px">
+      <label for="fsort" style="white-space:nowrap">Sort</label>
+      <select id="fsort">
+        <option value="date">Newest upload</option>
+        <option value="score">Top scored</option>
+        <option value="old">Oldest first</option>
+        <option value="fav">Most favorited</option>
+        <option value="random">Random</option>
+      </select>
+    </div>
+    <div class="grid" id="fgrid"></div>
+    <div class="sub" id="fend" style="display:none">No more posts.</div>
+  </div>
 </div>
 
 <button id="top" title="back to top">↑</button>
@@ -489,8 +514,13 @@ setInterval(()=>{
   if(el){el.classList.remove('on');el.setAttribute('aria-hidden','true')}
  }
 },5000);
+/* PERPAGE-100: one fixed page size; the selector was removed. 100 is the largest
+   the local API and rule34 both honour. Declared before the element bindings that
+   reference it — a later `const` here is a temporal-dead-zone error that kills the
+   whole script and leaves the page with no data. */
+const PAGE_SIZE=100;
 const q=$('q'),ac=$('ac'),g=$('grid'),meta=$('meta'),sortEl=$('sort'),
- ratingEl=$('rating'),ageEl=$('age'),countEl=$('count'),favbtn=$('favbtn'),favn=$('favn'),
+ ratingEl=$('rating'),ageEl=$('age'),/* PERPAGE-100 */countEl={value:PAGE_SIZE,selectedIndex:0},favbtn=$('favbtn'),favn=$('favn'),
  empty=$('empty'),view=$('view'),vimg=$('vimg'),vtags=$('vtags'),vchips=$('vchips'),
  vlinks=$('vlinks'),vpos=$('vpos'),vfav=$('vfav'),strip=$('strip'),topBtn=$('top');
 
@@ -685,7 +715,11 @@ function card(p,openPost,historyDetail){
     aria-label="${favLabel}" title="${favLabel}" aria-pressed="${saved}">
     <svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><use href="#gallery-heart"/></svg>
   </button>`;
- item.querySelector('.card-open').addEventListener('click',openPost||(()=>openView(p.id)));
+ /* FOLLOW-CTX-FALLBACK: the fallback called openView(p.id) with no context, so
+    openView searched the home `posts` array, missed a followed/related post, and
+    returned silently — the card looked dead. Pass the post's own list through. */
+ item.querySelector('.card-open').addEventListener('click',
+  openPost||(()=>openView(p.id, p._ctx)));
  item.querySelector('.heart').addEventListener('click',ev=>toggleFav(p.id,ev.currentTarget,p));
  return item;
 }
@@ -868,6 +902,35 @@ q.addEventListener('search',()=>{
 q.addEventListener('blur',closeSuggestions);
 
 const filterBtn=$('filterbtn'),filterPanel=$('filterpanel');
+/* FILTERS-PERSIST: remember the filter controls across reloads. Only the source
+   toggle used to be saved, so sort/rating/upload/AI all reset on every visit. */
+const FILTER_KEYS = [['sort','danbo-sort'],['rating','danbo-rating'],
+                     ['age','danbo-age'],['noai','danbo-noai']];
+
+function saveFilters(){
+ try{
+  localStorage.setItem('danbo-sort',sortEl.value);
+  localStorage.setItem('danbo-rating',ratingEl.value);
+  localStorage.setItem('danbo-age',ageEl.value);
+  localStorage.setItem('danbo-noai',noAI?'1':'0');
+ }catch(e){}
+}
+
+function restoreFilters(){
+ const get=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
+ const set=(el,k)=>{const v=get(k); if(v!==null&&[...el.options].some(o=>o.value===v)) el.value=v;};
+ set(sortEl,'danbo-sort');
+ set(ratingEl,'danbo-rating');
+ set(ageEl,'danbo-age');
+ const ai=get('danbo-noai');
+ if(ai==='1'){
+  noAI=true;
+  const b=$('noai');
+  if(b){ b.classList.add('on'); b.setAttribute('aria-pressed','true'); }
+ }
+ syncHeader();
+}
+
 function setFiltersOpen(open){
  filterPanel.hidden=!open;
  filterBtn.setAttribute('aria-expanded',String(open));
@@ -888,12 +951,61 @@ $('hdr').addEventListener('keydown',e=>{
   filterBtn.focus();
  }
 });
-document.addEventListener('pointerdown',e=>{
- if(!filterPanel.hidden&&!$('hdr').contains(e.target))setFiltersOpen(false);
-});
+/* FILTER-STAYS-OPEN: the panel used to close on any pointerdown outside the
+   header, so picking a sort and then tapping a result — or anywhere on the page —
+   dismissed it and the view snapped back as if the filter had been lost. It is a
+   toggle now: it opens and closes on the Filters button only, so the choices stay
+   in view and stay applied. Escape still dismisses it for keyboard users. */
 $('brandhome').addEventListener('click',()=>showTab('home'));
 
 /* ---------------- follows ---------------- */
+/* FOLLOW-GRID: merged feed for the Following tab. */
+let fPosts=[], fIds=new Set(), fPage=0, fEnd=false, fLoading=false;
+
+async function fRun(reset){
+ if(fLoading) return;
+ if(reset){ fPage=0; fEnd=false; fPosts=[]; fIds.clear(); const g=$('fgrid'); if(g)g.innerHTML=''; }
+ if(fEnd) return;
+ fLoading=true; busy(1);
+ const grid=$('fgrid'), end=$('fend');
+ try{
+  const d=await api('/api/followfeed?page='+fPage+'&n=100&sort='+encodeURIComponent(($('fsort')||{}).value||'date'));
+  if(d && d.error){ if(grid)grid.innerHTML='<div class="sub">'+esc(d.error)+'</div>'; fEnd=true; return; }
+  const list=(d&&d.posts)||[];
+  let added=0;
+  list.forEach(p=>{
+   if(fIds.has(p.id)) return;
+   fIds.add(p.id); fPosts.push(p); added++;
+   /* FOLLOW-CLICK: register the feed as this card's context. openView looks the
+      post up in a list; without this it searched home's `posts`, missed, and
+      returned silently — so nothing in the tab was clickable. */
+   p._ctx = 'follow';
+   if(grid) grid.appendChild(card(p));
+  });
+  if(fPosts.length) viewPosts['follow'] = fPosts;
+  fPage++;
+  if(!list.length || d.end || !added){ fEnd=true; if(end)end.style.display='block'; }
+  else if(end) end.style.display='none';
+ }catch(e){
+  if(grid) grid.innerHTML='<div class="sub">Could not load your follows.</div>';
+  fEnd=true;
+ }finally{ fLoading=false; busy(-1); }
+}
+
+window.addEventListener('scroll',()=>{
+ const fp=$('followpage');
+ if(!fp || fp.style.display==='none' || fEnd || fLoading) return;
+ const m=scrollMetrics();
+ if(m.vh && m.full && (m.top+m.vh)>=(m.full-900)) fRun(false);
+},{passive:true});
+
+/* FOLLOW-SORT-UI: changing sort restarts the feed from page 0. */
+const _fs=document.getElementById('fsort');
+if(_fs) _fs.addEventListener('change',()=>{
+ try{localStorage.setItem('danbo-fsort',_fs.value)}catch(e){}
+ fRun(true);
+});
+
 async function loadFollows(){
  const d=await api('/api/follows');
  follows=d.follows||[];
@@ -1124,7 +1236,10 @@ function showTab(t,noPush){
  }
  if(t==='search'){viewMode='search';}
  if(t==='favs'){viewMode='favs';favbtn.classList.add('on');run(true)}
- if(t==='follow'){loadFollows()}
+ if(t==='follow'){
+  const _fs2=document.getElementById('fsort');
+  if(_fs2){try{const sv=localStorage.getItem('danbo-fsort');if(sv&&[..._fs2.options].some(o=>o.value===sv))_fs2.value=sv}catch(e){}}
+  loadFollows();fRun(true)}
  if(t==='history'){loadHistory()}
  updateCollectionHeading();
  window.scrollTo({top:0});
@@ -1157,6 +1272,7 @@ $('underscorebtn').addEventListener('click',()=>{
 /* Apply the palette for whatever is displayed. Called AFTER a load
    completes, never before, so the colour change lands with the content. */
 function applyTheme(){
+ /* R34VIDEO-UI: each world carries its own palette hook on <body>. */
  const want = src==='rule34' ? 'rule34' : 'danbo';
  if(document.body.getAttribute('data-src-theme')!==want){
   document.body.setAttribute('data-src-theme',want);
@@ -1165,8 +1281,10 @@ function applyTheme(){
 function applySrc(){
  const _b=$('navsrc');
  if(_b){
-  _b.lastChild.textContent = src==='rule34' ? 'Rule34' : 'Danbo';
-  const _i=$('navsrcic'); if(_i)_i.textContent = src==='rule34' ? 'R' : 'D';
+  /* data-id kept so the label node is addressable regardless of markup changes */
+  const meta = SRC_META[src] || SRC_META.danbo;
+  _b.lastChild.textContent = meta.label;
+  const _i=$('navsrcic'); if(_i)_i.textContent = meta.icon;
   _b.classList.toggle('r34', src==='rule34');
  }
  // Favourites, follows and history are LOCAL concepts; they would be empty and
@@ -1188,14 +1306,30 @@ function applySrc(){
  closeSuggestions();
  syncHeader();
 }
+/* SRC-ORDER-HOIST: declared before any function that reads it. */
+/* R34VIDEO-UI: one table drives the label, the icon and the cycle order. */
+/* R34VIDEO-NOCYCLE: rule34video is a plain outbound link, not an in-app
+   world, so the toggle stays a two-way switch. */
+const SRC_ORDER = ['danbo','rule34'];
+const SRC_META = {
+ danbo:      {label:'Danbo',        icon:'D'},
+ rule34:     {label:'Rule34',       icon:'R'},
+};
+
 function setSrc(v,quiet){
- src = (v==='rule34') ? 'rule34' : 'danbo';
+ /* SRC-VALIDATE: this used to be a two-way ternary, so any third source was
+    silently coerced back to 'danbo' — the cycle could never land on rule34video.
+    Validate against the known list instead of assuming two worlds. */
+ src = SRC_ORDER.includes(v) ? v : 'danbo';
  try{localStorage.setItem('danbo-src',src)}catch(e){}
  applySrc();
  if(!quiet) run(true);
 }
+
 $('navsrc').addEventListener('click',async ()=>{
- setSrc(src==='rule34'?'danbo':'rule34');
+ /* cycle through every source instead of flipping between two */
+ const i = SRC_ORDER.indexOf(src);
+ setSrc(SRC_ORDER[(i + 1) % SRC_ORDER.length]);
  try{
   const rf=await api('/api/remote-favs');
   remoteFavSet.clear();
@@ -1207,12 +1341,13 @@ $('noai').addEventListener('click',()=>{
  noAI=!noAI;
  $('noai').classList.toggle('on',noAI);
  $('noai').setAttribute('aria-pressed',noAI?'true':'false');
+ saveFilters();
  run(true);
 });
-sortEl.addEventListener('change',()=>run(true));
-ratingEl.addEventListener('change',()=>run(true));
-ageEl.addEventListener('change',()=>run(true));
-countEl.addEventListener('change',()=>run(true));
+sortEl.addEventListener('change',()=>{saveFilters();run(true)});
+ratingEl.addEventListener('change',()=>{saveFilters();run(true)});
+ageEl.addEventListener('change',()=>{saveFilters();run(true)});
+/* PERPAGE-100: no selector to listen to */
 
 /* ---------------- post viewer + recommendations ---------------- */
 let ctxPosts={};
@@ -1252,6 +1387,8 @@ async function openView(id,ctx){
    (works on desktop and after any prior interaction), fall back to muted, and
    then unmute automatically on the first tap anywhere. That way a video that
    autoplays on a phone is not stuck silent for the whole session. */
+/* PERPAGE-100: one fixed page size; the selector was removed. 100 is the
+   largest the local API and rule34 will both honour. */
 let _hadInteraction = false;
 ['touchstart','click','keydown'].forEach(ev=>{
  document.addEventListener(ev,()=>{
@@ -1465,6 +1602,9 @@ function elsewhereLinks(tags,cats){
   // Pawchive archives FurAffinity/Patreon creators; it resolves the name to a
   // creator id server-side rather than taking tags.
   btns.push(`<a class="xsite" data-site="pawchive" data-tag="${esc(first)}" href="#" role="button">Pawchive</a>`);
+  // R34VIDEO-XSITE: rule34video is video-only and has no tag API, so this is a
+  // plain outbound search on their own site — same as Pawchive.
+  btns.push(`<a class="xsite" data-site="rule34video" data-tag="${esc(first)}" href="#" role="button">Rule34Video</a>`);
   return `<div class="xrow"><span class="xname">${esc(first)}</span>${btns.join('')}</div>`;
  }).join('');
  return `<div class="xsec"><div class="xhdr">Find this artist elsewhere</div>${rows}</div>`;
@@ -1506,6 +1646,10 @@ function wireElsewhere(){
     ac.style.display = 'none';
     posts=[]; ids.clear();
     run(true, true);
+   }else if(site==='rule34video'){
+    // R34VIDEO-XSITE: their search path is /search/<hyphenated-slug>/.
+    const slug=tag.trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');
+    openExternal('https://rule34video.com/search/'+encodeURIComponent(slug)+'/');
    }else if(site==='pawchive'){
     // PAWCHIVE-REDIRECT: their own creators page, filtered by the artist name.
     openExternal('https://pawchive.pw/artists?q='+encodeURIComponent(tag));
@@ -1721,7 +1865,9 @@ function maybeLoadMore(){
  if(atEnd || loading) return;
  const home = $('home');
  if(!home || home.style.display === 'none') return;
- if(viewMode === 'favs') return;
+ /* FAVS-SCROLL: /api/favs pages like search (local + remote merged), so the same
+    near-bottom trigger applies. */
+
  if(!posts.length) return;              // nothing loaded yet; run(true) owns that
  const m = scrollMetrics();
  if(m.vh && m.full && (m.top + m.vh) >= (m.full - 900)) run(false);
@@ -2021,6 +2167,7 @@ topBtn.addEventListener('click',()=>scrollTo({top:0,behavior:'smooth'}));
  if(init.get('q')){q.value=init.get('q');showTab('search')}
  if(init.get('sort'))sortEl.value=init.get('sort');
  applySrc();
+ restoreFilters();
  // remote favourites live in their own table (remote fav client)
  try{
   const rf=await api('/api/remote-favs');

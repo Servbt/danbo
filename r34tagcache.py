@@ -144,22 +144,30 @@ def resolve(names, max_lookups=8, retry_after=600):
     Names that already missed recently are not retried, so a popular page of
     unknown tags cannot burn the budget every time it is opened.
     """
-    found = lookup(names)
-    missing = [n for n in dict.fromkeys(names)
-               if n and found.get(n, "general") == "general"
+    names = [n for n in dict.fromkeys(names) if n]
+
+    # DANBO-PRIMARY: the local Danbooru dictionary answers first. It is a plain
+    # SQLite read with no request cost, and its categories are curated, so it is
+    # both the cheapest and the most correct source for shared vocabulary.
+    found = {}
+    if names:
+        try:
+            found.update(danbooru_categories(names) or {})
+        except Exception:
+            pass
+
+    # Anything Danbooru has no opinion on falls back to what this cache already
+    # holds from earlier rule34 lookups.
+    still = [n for n in names if not found.get(n) or found.get(n) == "general"]
+    if still:
+        for n, c in (lookup(still) or {}).items():
+            if c and (not found.get(n) or found.get(n) == "general"):
+                found[n] = c
+
+    missing = [n for n in names
+               if found.get(n, "general") == "general"
                and n not in MEDIA_TAGS
                and (time.time() - _RECENT_MISS.get(n, 0)) > retry_after]
-
-    # DANBO-FALLBACK: fill what the local Danbooru dictionary already knows,
-    # which costs nothing and covers most shared vocabulary.
-    if missing:
-        fb = danbooru_categories(missing)
-        if fb:
-            for n, c in fb.items():
-                if c and c != "general":
-                    found[n] = c
-            _store([(n, c) for n, c in fb.items() if c and c != "general"])
-            missing = [n for n in missing if found.get(n, "general") == "general"]
     # prefer short, unusual tokens: those are the identity tags far more often
     missing.sort(key=lambda n: (len(n), n))
     done = 0

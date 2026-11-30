@@ -10,6 +10,7 @@ Feature set rebuilt from the owner's previous UI:
   * images go through /img so the ?k= token actually gates them
 """
 import hashlib, json, os, random, re, sqlite3, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import random as RND
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from contextlib import closing
 
@@ -19,6 +20,7 @@ import search as S
 import pixiv as PIX
 import pixivfeed as PXF
 import rule34 as R34
+import rule34video as R34V
 import r34tagcache as TC
 import recommend as R
 import mediacache as MC
@@ -182,6 +184,7 @@ _PAGE_CACHE = {"mtime": 0, "html": ""}
 # Sites the UI can switch between. "danbo" is the local archive; "rule34" is a
 # remote booru. Both speak the same UI contract so the whole app runs unchanged
 # against either — the search box, filters, paging and viewer stay the same.
+# R34VIDEO-NOCYCLE: rule34video is an outbound link, not an in-app search world.
 SRC_SWITCH = {"danbo", "rule34"}
 
 
@@ -553,11 +556,6 @@ class H(BaseHTTPRequestHandler):
                         continue
                     pl = post_payload(con, r, favs, follows=fs)
                     if light:
-                        # Keep the gallery credit when trimming the full tag list.
-                        artists = [tag for tag, kind in zip(pl["tags"], pl["tagcats"])
-                                   if kind == "artist"]
-                        if artists:
-                            pl["artist"] = ", ".join(artists)
                         pl.pop("tags", None)
                         pl.pop("tagcats", None)
                         pl.pop("source", None)
@@ -725,6 +723,73 @@ class H(BaseHTTPRequestHandler):
                                                    "on": on, "total": n}))
             except Exception as e:
                 return self._send(200, json.dumps({"ok": False, "error": str(e)}))
+
+        if u.path == "/api/followfeed":
+            # FOLLOW-FEED-EP: posts from every followed tag, merged and paged.
+            try:
+                page = int(p.get("page", ["0"])[0] or 0)
+            except ValueError:
+                page = 0
+            try:
+                per = max(10, min(int(p.get("n", ["100"])[0] or 100), 100))
+            except ValueError:
+                per = 100
+            try:
+                con = db()
+                items = R.list_follows(con)
+                names = [it.get("name") for it in items if it.get("name")]
+                if not names:
+                    return self._send(200, json.dumps(
+                        {"posts": [], "total": 0, "end": True}))
+                # Quote each name so underscores and parentheses are treated as
+                # literal tokens rather than FTS syntax.
+                expr = " OR ".join('"' + n.replace('"', '""') + '"' for n in names)
+                off = max(0, page) * per
+                # FOLLOWFEED-SORTS: same sort vocabulary as /api/search.
+                sort = (p.get("sort", [""])[0] or "").strip().lower()
+                order_sql = {
+                    "score": "p.score DESC, p.id DESC",
+                    "date": "p.created_at DESC, p.id DESC",
+                    "new": "p.id DESC",
+                    "date_asc": "p.created_at ASC, p.id ASC",
+                    "old": "p.id ASC",
+                    "fav": "p.favs DESC, p.id DESC",
+                    "id": "p.id DESC",
+                }.get(sort, "p.created_at DESC, p.id DESC")
+                # Bounded: an unbounded OR over many follows would sort the whole
+                # match set before taking a page.
+                pool = max(80000, (off + per) * 3)
+                if sort == "random":
+                    # RANDOM cannot be walked from an index; sampling the whole
+                    # match set would be a full sort. Draw a bounded pool and
+                    # shuffle it, same approach as /api/search.
+                    pool_sql = (f"SELECT {S.COLS} FROM (SELECT rowid FROM posts_fts "
+                                f"WHERE posts_fts MATCH ? ORDER BY rowid DESC LIMIT ?) f "
+                                f"JOIN posts p ON p.id = f.rowid")
+                    cand = con.execute(pool_sql, [expr, pool]).fetchall()
+                    RND.shuffle(cand)
+                    rows = cand[:per]
+                else:
+                    # ascending sorts need the oldest ids in the pool
+                    ascending = order_sql.endswith("ASC")
+                    dirn = "ASC" if ascending else "DESC"
+                    sql = (f"SELECT {S.COLS} FROM (SELECT rowid FROM posts_fts "
+                           f"WHERE posts_fts MATCH ? ORDER BY rowid {dirn} LIMIT ?) f "
+                           f"JOIN posts p ON p.id = f.rowid "
+                           f"ORDER BY {order_sql} LIMIT ? OFFSET ?")
+                    rows = con.execute(sql, [expr, pool, per, off]).fetchall()
+                favs = fav_ids(con)
+                fs = follow_set(con)
+                out = [post_payload(con, r, favs, follows=fs) for r in rows]
+                return self._send(200, json.dumps({
+                    "posts": out,
+                    "total": None,
+                    "end": len(out) < per,
+                    "page": page,
+                }))
+            except Exception as e:
+                return self._send(200, json.dumps(
+                    {"posts": [], "error": str(e), "end": True}))
 
         if u.path == "/api/follows":
             try:
@@ -1014,6 +1079,12 @@ class H(BaseHTTPRequestHandler):
         elif url.startswith("https://i.pximg.net/"):
             # pximg is hotlink-protected: without this Referer it returns 403.
             referer = "https://www.pixiv.net/"
+        elif (url.startswith("https://rule34video.com/contents/")
+              or url.startswith("https://rule34video.com/get_file/")
+              or url.startswith("https://rule34video.com/videos/")):
+            # R34VIDEO-SOURCE: same origin for thumbnails, preview clips and
+            # streams; it serves without a Referer.
+            referer = "https://rule34video.com/"
         elif (url.startswith("https://api-cdn.rule34.xxx/")
               # videos live on a separate host; without it every mp4 was a 400
               or url.startswith("https://api-cdn-mp4.rule34.xxx/")

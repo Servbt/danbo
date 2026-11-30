@@ -1574,10 +1574,18 @@ function autoplayVideo(v){
    });
   });
  };
+ /* AUTOPLAY-PATIENT: ugoira webm files run from 148KB to over 4MB. Waiting only
+    for canplay plus a single 900ms retry gave up long before a larger one was
+    ready, which looked like "the animation does not play". Retry on every event
+    that means more data arrived, and keep trying for a while. */
  if(v.readyState>=2) attempt();
- else v.addEventListener('canplay',attempt,{once:true});
- // one retry after data arrives for the iOS case where canplay fired early
- setTimeout(()=>{ if(v.paused) attempt(); },900);
+ else{
+  ['loadedmetadata','loadeddata','canplay','canplaythrough'].forEach(ev=>
+    v.addEventListener(ev,attempt,{once:true}));
+ }
+ [400,1200,2500,4000,7000].forEach(ms=>setTimeout(()=>{
+  if(v.paused&&v.isConnected) attempt();
+ },ms));
 }
 
 let viewerOpener=null, viewerPost=null;
@@ -1616,7 +1624,10 @@ function setStage(p){
  if(!url){vimg.removeAttribute('src');notice.textContent='Media unavailable';return}
  if(video){
   const mv=document.createElement('video');
-  mv.controls=true;mv.loop=true;mv.playsInline=true;mv.preload='auto';
+  /* PRELOAD-METADATA: the full file is not needed before playback starts; a
+     metadata preload begins streaming immediately, which matters for the 4MB+
+     ugoira webm files. */
+  mv.controls=true;mv.loop=true;mv.playsInline=true;mv.preload='metadata';
   mv.setAttribute('playsinline','');mv.setAttribute('webkit-playsinline','');
   mv.setAttribute('aria-label',p.title||'Video for post '+(p.src_id||p.id));
   if(p.sample||p.thumb) mv.poster=imgUrl(p.thumb||p.sample,p.id,'thumb');

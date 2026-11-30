@@ -9,7 +9,7 @@ general tags) walk the score index rank-first, which stays fast because the
 index already provides the order. A bounded fallback prevents a rare tag from
 walking the whole archive (post 1 took 8697ms before bounding).
 """
-import sqlite3, time
+import sqlite3, time, random, os
 
 CATNAME = {0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "meta"}
 PRIORITY = {"character": 0, "copyright": 1, "artist": 2}
@@ -52,6 +52,10 @@ TIME_BUDGET_MS = 900
 _CACHE = {}
 _CACHE_MAX = 4096
 
+# RECS-VARY-MASTER: how many extra candidates to keep beyond n, so repeated
+# opens of the same post can show a different slice of equally-good matches.
+VARY_POOL = 3
+
 
 def _fts(expr, op="AND"):
     return "(" + f" {op} ".join(f'"{t}"' for t in expr) + ")"
@@ -75,7 +79,9 @@ def recommend(con, post_id, tags, cats, n=12, exclude=()):
     key = (post_id, n)
     cached = _CACHE.get(key)
     if cached is not None:
-        return list(cached)
+        # RECS-VARY-MASTER: the cache holds a wider pool than n, so every open can
+        # return a different n-sized slice instead of the same list forever.
+        return _vary(list(cached), n)
 
     ident = [t for t in tags if cats.get(t) in PRIORITY]
     ident.sort(key=lambda t: PRIORITY[cats[t]])
@@ -126,17 +132,23 @@ def recommend(con, post_id, tags, cats, n=12, exclude=()):
         # unpredictable (36ms to 11,871ms on the same class of tag) while the
         # join is consistent; its worst case is bounded by LIMIT. Speed first:
         # a small `want` is what keeps this fast, not the plan.
+        # RECS-VARY-MASTER: over-fetch, then shuffle a subset below. Asking only
+        # for what is needed leaves no room to vary without re-querying.
         sql = ("SELECT p.id FROM posts p JOIN posts_fts f ON f.rowid=p.id "
                "WHERE posts_fts MATCH ? ORDER BY p.score DESC, p.id DESC LIMIT ?")
         t_start = time.time()
-        got = _run(sql, (match_expr, want), n - len(out))
+        # RECS-VARY-MASTER: collect a pool wider than n so _vary can offer a
+        # different slice on each open; `want` still decides when the walk has
+        # found enough to stop early.
+        need = max(want, n * VARY_POOL) - len(out)
+        got = _run(sql, (match_expr, max(want, n * VARY_POOL)), need) or []
         if got:
             out.extend(got)
         return len(out) >= n
 
     # 1. All selective identity tags, ANDed — the tightest useful match.
     if len(selective) >= 2 and walk(_fts(selective), n * 4):
-        return _remember(key, out)
+        return _remember(key, out, n)
 
     # 2. Fall back to single tags, cheapest match set first. Cost is wildly
     # uneven per tag (measured: 45ms, 11ms, 171ms, 9ms on one post), so order by
@@ -162,14 +174,37 @@ def recommend(con, post_id, tags, cats, n=12, exclude=()):
         if len(out) >= n:
             break
 
-    return _remember(key, out)
+    return _remember(key, out, n)
 
 
-def _remember(key, ids):
+def _vary(ids, n):
+    """Return n of `ids` in a different order each call (RECS-VARY-MASTER).
+
+    Only the leading candidates are shuffled: they are the ones the ranker put
+    first, so any pick from them is still a strong match, while the tail (weak
+    hits kept only to fill a page) stays out unless needed.
+    """
+    if len(ids) <= n:
+        _shuffle(ids)
+        return ids
+    head = ids[:max(n * 3, n)]
+    tail = ids[len(head):]
+    _shuffle(head)
+    return (head + tail)[:n]
+
+
+def _shuffle(seq):
+    try:
+        random.Random(int.from_bytes(os.urandom(8), "big")).shuffle(seq)
+    except Exception:
+        pass
+
+
+def _remember(key, ids, n=12):
     if len(_CACHE) >= _CACHE_MAX:
         _CACHE.clear()
     _CACHE[key] = list(ids)
-    return ids
+    return _vary(list(ids), n)
 
 
 # ------------------------------------------------------------------ follows

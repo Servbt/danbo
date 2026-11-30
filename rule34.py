@@ -444,11 +444,13 @@ def search_range(tags, page=0, limit=42, sort="", exclude_ai=False,
     import time as _t
     q_tags = _with_filters(tags, exclude_ai)
 
-    # A time window only means anything with newest-first ordering, so force it
-    # when the caller asked for random or supplied no sort.
-    eff_sort = sort or ""
-    if window and eff_sort not in ("date", "date_asc"):
-        eff_sort = "date"
+    # RANGE-KEEPS-SORT: paging the window needs date order so the cutoff can end
+    # the scan; the result then gets the sort the caller actually asked for.
+    # Random has no meaningful order to apply afterwards, so it stays newest-first.
+    asked = sort or ""
+    eff_sort = "date" if window else asked
+    if window and asked == "random":
+        asked = ""
 
     if not window:
         return search(q_tags, page=page, limit=limit, sort=eff_sort,
@@ -463,7 +465,11 @@ def search_range(tags, page=0, limit=42, sort="", exclude_ai=False,
     cutoff = int(_t.time()) - span
     out, seen, pages = [], set(), 0
     p = max(0, int(page))
-    while len(out) < limit and pages < 6:
+    # RANGE-POOL: sorting the newest `limit` rows of a window by score is not
+    # "top scored in that window" — the best-scoring posts may be further back.
+    # Collect a deeper pool so the sort has real candidates, still bounded.
+    want = limit if (not asked or asked == "date") else min(limit * 4, 400)
+    while len(out) < want and pages < 6:
         d = search(q_tags, page=p, limit=limit, sort=eff_sort, timeout=timeout)
         batch = d.get("posts") or []
         if not batch:
@@ -477,16 +483,31 @@ def search_range(tags, page=0, limit=42, sort="", exclude_ai=False,
                 continue
             seen.add(x["id"])
             out.append(x)
-            if len(out) >= limit:
+            if len(out) >= want:
                 break
         oldest = min((x.get("_change") or 0) for x in batch if x.get("_change"))
         if oldest and oldest < cutoff:
             break
         p += 1
 
-    return {"posts": out[:limit], "returned": len(out[:limit]), "total": None,
+    keep = out[:limit]
+
+    # RANGE-KEEPS-SORT: order the collected window by what was requested. Only
+    # rows already inside the window are considered, so this reorders a bounded
+    # set rather than re-querying.
+    if asked and asked != "date":
+        if asked == "score":
+            keep.sort(key=lambda x: (-(x.get("score") or 0), -(x.get("src_id") or 0)))
+        elif asked == "fav":
+            keep.sort(key=lambda x: (-(x.get("favs") or 0), -(x.get("src_id") or 0)))
+        elif asked in ("old", "date_asc"):
+            keep.sort(key=lambda x: (x.get("src_id") or 0))
+        elif asked in ("new", "id"):
+            keep.sort(key=lambda x: -(x.get("src_id") or 0))
+
+    return {"posts": keep, "returned": len(keep), "total": None,
             "page": page, "source": "rule34", "window": window,
-            "exclude_ai": bool(exclude_ai)}
+            "exclude_ai": bool(exclude_ai), "sorted_by": asked or "date"}
 
 
 def suggest(word, limit=10, timeout=15):

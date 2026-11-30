@@ -2097,16 +2097,38 @@ tapGestures.attach(fsimg, fsclose,
  ()=>{ if(posts[curIdx]) toggleFav(posts[curIdx].id, null); });
 
 /* Swipe to page — the same threshold and dominance test as the viewer. */
-let fsStart=null;
+/* FS-FAST-SWIPE: commit on movement, not on release, and re-arm so one
+   continuous drag pages repeatedly. SWIPE_PX is smaller than the viewer's 60px
+   because full screen is where fast browsing happens. */
+const FS_SWIPE_PX=42;
+let fsStart=null, fsFired=false, fsLastStep=0;
+
 fsview.addEventListener('touchstart',e=>{
- fsStart=e.touches.length===1&&!e.target.closest('button')?e.touches[0]:null;
+ if(e.touches.length!==1||e.target.closest('button')){ fsStart=null; return; }
+ fsStart={x:e.touches[0].clientX, y:e.touches[0].clientY};
+ fsFired=false;
 },{passive:true});
+
+fsview.addEventListener('touchmove',e=>{
+ if(!fsStart||e.touches.length!==1) return;
+ const t=e.touches[0];
+ const dx=t.clientX-fsStart.x, dy=t.clientY-fsStart.y;
+ if(Math.abs(dx)<FS_SWIPE_PX || Math.abs(dx)<1.6*Math.abs(dy)) return;
+ // FS-SWIPE-COOLDOWN: a long drag re-arms every 42px, which on a wide screen
+ // could rip through a dozen images. A short gate keeps it quick but stops one
+ // careless drag from overshooting far past what was intended.
+ const now=Date.now();
+ if(now-fsLastStep<110) return;
+ fsLastStep=now;
+ step(dx<0?1:-1);
+ // re-arm from here so continuing the same drag pages again
+ fsStart={x:t.clientX, y:t.clientY};
+ fsFired=true;
+},{passive:true});
+
 fsview.addEventListener('touchend',e=>{
- if(!fsStart||e.touches.length){fsStart=null;return}
- const t=e.changedTouches[0];
- const dx=t.clientX-fsStart.clientX,dy=t.clientY-fsStart.clientY;
+ // a horizontal drag that already paged must not also count as a tap-to-close
  fsStart=null;
- if(Math.abs(dx)>60&&Math.abs(dx)>2*Math.abs(dy)) step(dx<0?1:-1);
 },{passive:true});
 fsview.addEventListener('touchcancel',()=>{fsStart=null},{passive:true});
 

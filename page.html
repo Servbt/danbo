@@ -279,7 +279,10 @@ nav button #navsrcic{width:21px;border:1px solid currentColor;border-radius:4px;
  .vfacts{grid-template-columns:repeat(auto-fit,minmax(80px,1fr));margin-top:15px}
 }
 @media(max-width:500px){
- .varrow{width:38px;height:44px;border-radius:8px}
+ /* NO-ARROWS-MOBILE: the paging arrows sat on top of the image on a phone and
+    were redundant — left/right swipes already page. Hidden here rather than
+    removed, so the buttons and their keyboard/desktop behaviour stay intact. */
+ .varrow{display:none}
  .vstage{border-radius:8px}.strip button{width:44px;height:44px}
  .vfav{padding:8px 12px}
 }

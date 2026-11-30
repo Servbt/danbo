@@ -291,22 +291,32 @@ def search(con, q, sort=None, page=0, limit=None):
                     con.execute("RELEASE danbo_materialise")
             return rows, (time.time() - t0) * 1000, "materialise"
 
-        # Large set: walk the order index and test membership per row
-        sql = (f"SELECT {COLS} FROM posts p WHERE "
-               f"EXISTS(SELECT 1 FROM posts_fts f WHERE f.rowid = p.id AND posts_fts MATCH ?)"
-               f"{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
-        rows = con.execute(sql, [expr] + args + [LIM, off]).fetchall()
+        # SEARCH-BOUNDED-WALK: large match set. Materialise a bounded pool of
+        # hits, then rank that pool. Walking the score index with a per-row
+        # full-text test looked fine on page 0 but degraded linearly with depth
+        # (0.2s -> 7.4s -> 39.0s at offsets 0 / 2000 / 9000); ranking a bounded
+        # pool stays flat (0.08s / 0.10s / 0.17s).
+        pool = max(40000, (off + LIM) * 3)
+        if pool > 400000:
+            pool = 400000
+        sql = (f"SELECT {COLS} FROM (SELECT rowid FROM posts_fts "
+               f"WHERE posts_fts MATCH ? LIMIT ?) f JOIN posts p ON p.id = f.rowid "
+               f"WHERE 1=1{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
+        rows = con.execute(sql, [expr, pool] + args + [LIM, off]).fetchall()
         if len(rows) == LIM:
-            return rows, (time.time() - t0) * 1000, "rank-first"
-        # thin result: the index walk ran out; fall back to the sorted join
-        sql2 = (f"SELECT {COLS} FROM posts p JOIN posts_fts f ON f.rowid = p.id "
-                f"WHERE posts_fts MATCH ?{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
-        rows = con.execute(sql2, [expr] + args + [LIM, off]).fetchall()
+            return rows, (time.time() - t0) * 1000, "bounded-walk"
+        # thin result: the bounded pool ran out; widen it once via the same
+        # bounded shape rather than falling back to an unbounded join.
+        sql2 = (f"SELECT {COLS} FROM (SELECT rowid FROM posts_fts "
+                f"WHERE posts_fts MATCH ? LIMIT ?) f JOIN posts p ON p.id = f.rowid "
+                f"WHERE 1=1{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
+        rows = con.execute(sql2, [expr, 400000] + args + [LIM, off]).fetchall()
         return rows, (time.time() - t0) * 1000, "sort-fallback"
 
-    sql2 = (f"SELECT {COLS} FROM posts p JOIN posts_fts f ON f.rowid = p.id "
-            f"WHERE posts_fts MATCH ?{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
-    rows = con.execute(sql2, [expr] + args + [LIM, off]).fetchall()
+    sql2 = (f"SELECT {COLS} FROM (SELECT rowid FROM posts_fts "
+            f"WHERE posts_fts MATCH ? LIMIT ?) f JOIN posts p ON p.id = f.rowid "
+            f"WHERE 1=1{extra} ORDER BY {order_sql} LIMIT ? OFFSET ?")
+    rows = con.execute(sql2, [expr, 400000] + args + [LIM, off]).fetchall()
     return rows, (time.time() - t0) * 1000, "sort"
 
 

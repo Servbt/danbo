@@ -571,10 +571,12 @@ body[data-src-theme="rule34"]{
      <p id="vbyline"></p>
      <dl class="vfacts" id="vchips"></dl>
      <div class="vlinks" id="vlinks"></div>
-     <details id="tagsec" open>
-      <summary id="vtagslabel">Tags</summary>
-      <div class="tags" id="vtags"></div>
-     </details>
+    </details>
+    <!-- TAGS-SEPARATE: outside the disclosure. Tags are navigation, not a fact
+         sheet, so they stay visible while the details fold away. -->
+    <details id="tagsec" open>
+     <summary id="vtagslabel">Tags</summary>
+     <div class="tags" id="vtags"></div>
     </details>
    </aside>
    <section id="recsec" aria-labelledby="rechtml">

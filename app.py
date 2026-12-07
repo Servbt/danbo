@@ -560,6 +560,13 @@ class H(BaseHTTPRequestHandler):
                 t0 = time.time()
                 con = db()
                 favs = fav_ids(con)
+                # ANIM-DEBUG: log the filter params per search request. Without
+                # this, a report of "the filter does nothing" cannot be told
+                # apart from the browser never sending the param.
+                print(f"SEARCH src={pick_source(p)} q={query!r} "
+                      f"anim={p.get('anim', ['-'])[0]!r} "
+                      f"sort={p.get('sort', ['-'])[0]!r}",
+                      flush=True)
                 # Initialise both before branching: a value assigned only inside
                 # one branch is how the favourites view crashed with
                 # "cannot access local variable 'capped'".

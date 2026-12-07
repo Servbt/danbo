@@ -1819,9 +1819,10 @@ function elsewhereLinks(tags,cats){
   // creator id server-side rather than taking tags.
   btns.push(`<a class="xsite" data-site="pawchive" data-tag="${esc(first)}" href="#" role="button">Pawchive</a>`);
   // KEMONO-XSITE: kemono archives Patreon/Fanbox/Pixiv creators. kemono.cr is
-  // the live host (kemono.su no longer resolves). The route that actually
-  // searches is /posts?q= -- there is no /search route, which 404s -- and its
-  // loader passes q to /api/v1/posts, verified returning real hits.
+  // the live host (kemono.su no longer resolves). /artists?q= searches
+  // CREATORS -- it filters the /api/v1/creators list client-side by name --
+  // which is what an artist lookup wants. /posts?q= searches post text instead
+  // and misses creators whose posts never mention their own name.
   btns.push(`<a class="xsite" data-site="kemono" data-tag="${esc(first)}" href="#" role="button">Kemono</a>`);
   // R34VIDEO-XSITE: rule34video is video-only and has no tag API, so this is a
   // plain outbound search on their own site — same as Pawchive.
@@ -1875,8 +1876,8 @@ function wireElsewhere(){
     // PAWCHIVE-REDIRECT: their own creators page, filtered by the artist name.
     openExternal('https://pawchive.pw/artists?q='+encodeURIComponent(tag));
    }else if(site==='kemono'){
-    // KEMONO-REDIRECT: /posts?q= is the searching route; /search does not exist.
-    openExternal('https://kemono.cr/posts?q='+encodeURIComponent(tag));
+    // KEMONO-REDIRECT: /artists is the creator search, not /posts.
+    openExternal('https://kemono.cr/artists?q='+encodeURIComponent(tag));
    }else{
     // PIXIV-ANCHOR: /en/search?word= returns 404 — that endpoint is gone. The
     // working form is the tag artworks path, which 200s and redirects to the

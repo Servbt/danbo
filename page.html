@@ -1985,12 +1985,18 @@ strip.addEventListener('click',ev=>{
 let recCache=new Map();
 async function loadRecs(id){
  const row=$('recrow');
- if(isRemotePost(viewerPost))return;
  row.textContent='Loading related posts…';
  let d=recCache.get(id);
  if(!d){
-  try{d=await api('/api/recs?id='+id)}catch(e){d=null}
-  if(d&&!d.error)recCache.set(id,d);
+  // R34-RECS: remote posts are not in the local index, so send the post's own
+  // tags and the world. Without this the row kept the previous post's recs,
+  // which made Danbooru suggestions appear under a Rule34 post.
+  const remote=isRemotePost(viewerPost);
+  const tags=remote?((viewerPost.tags||[]).join(' ')):'';
+  const qs='/api/recs?id='+encodeURIComponent(id)
+    +(remote?'&src='+encodeURIComponent(viewerPost.source||'')+'&tags='+encodeURIComponent(tags):'');
+  try{d=await api(qs)}catch(e){d=null}
+  if(d&&!d.error&&(d.posts||[]).length)recCache.set(id,d);
  }
  if(viewerPost?.id!==id||!view.classList.contains('open'))return;
  const list=(d?.posts||[]).filter(p=>p.id!==id);

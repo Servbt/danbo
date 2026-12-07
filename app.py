@@ -725,10 +725,31 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/recs":
             try:
                 raw = p.get("id", ["0"])[0]
+                srcw = (p.get("src", [""])[0] or "").lower()
                 # Recommendations are computed from local tag affinity by post id.
                 # A remote id cannot be looked up that way; answer with an empty
                 # set and a reason rather than raising int().
                 if not raw.lstrip("-").isdigit():
+                    if srcw == "rule34" or raw.startswith("r34"):
+                        # R34-RECS: the post itself is not in the local index, but
+                        # the client sends its tags, so related posts can still be
+                        # found in the same world instead of showing nothing.
+                        tl = [t for t in (p.get("tags", [""])[0] or "").split()
+                              if t and t.isascii() and len(t) > 2][:6]
+                        if not tl:
+                            return self._send(200, json.dumps(
+                                {"posts": [], "ms": 0,
+                                 "error": "no usable tags for related posts"}))
+                        t0 = time.time()
+                        # Drop the post's own id from results; the tag query is
+                        # broad enough to return it.
+                        want = 13
+                        d = R34.search(" ".join(tl), page=0, limit=30,
+                                       sort="score")
+                        out = [x for x in (d.get("posts") or [])
+                               if str(x.get("id")) != str(raw)][:want]
+                        return self._send(200, json.dumps(
+                            {"posts": out, "ms": (time.time() - t0) * 1000}))
                     return self._send(200, json.dumps(
                         {"posts": [], "ms": 0,
                          "error": "related is only available for local posts"}))

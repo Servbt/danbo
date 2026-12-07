@@ -447,6 +447,8 @@ body[data-src-theme="rule34"]{
    <option value="id">Newest id</option>
    <option value="old">Oldest id</option>
    <option value="fav">Most favorited</option>
+   <option value="favtime_new">Newest favorited</option>
+   <option value="favtime_asc">Oldest favorited</option>
    <option value="random">Random</option>
   </select></div>
   <div class="filter-field"><label for="rating">Rating</label><select id="rating">
@@ -1071,8 +1073,7 @@ function syncHeader(){
 }
 /* RESET-FILTERS: put every filter back to its default and reload once.
    The search text and the source are left alone — they are not filters. */
-const filterReset=$('filterreset');
-if(filterReset) filterReset.addEventListener('click',()=>{
+function resetFilters(reload){
  sortEl.value='score';
  ratingEl.value='';
  ageEl.value='';
@@ -1082,8 +1083,10 @@ if(filterReset) filterReset.addEventListener('click',()=>{
         b.style.background=''; b.style.color=''; b.style.borderColor=''; }
  saveFilters();
  syncHeader();
- run(true);
-});
+ if(reload!==false) run(true);
+}
+const filterReset=$('filterreset');
+if(filterReset) filterReset.addEventListener('click',()=>resetFilters(true));
 
 /* INFO-COLLAPSE: remember whether the reader keeps details open. Collapsed by
    default; only a deliberate expand is remembered. */
@@ -1360,6 +1363,13 @@ navReplace();
 /* -------------------------------------------------------------------------- */
 /* ---------------- tabs ---------------- */
 function showTab(t,noPush){
+ /* FAV-EXIT-RESET: leaving Favourites restores the default filters, so Home and
+    the other tabs never inherit the favourites sort (newest-favourited) or any
+    filter set while browsing them. `resetFilters` is a function declaration, so
+    it is hoisted and safe to call from here even though it is defined later.
+    Back-navigation passes a tab of the same name, so restoring history does not
+    trip this. */
+ if(viewMode==='favs' && t!=='favs'){ try{ resetFilters(false); }catch(e){} }
  $('navhome').classList.toggle('on',t==='home'||t==='search');
  /* SEARCH-NAV-GONE: no Search button in the nav */
  $('navfav').classList.toggle('on',t==='favs');
@@ -1391,7 +1401,12 @@ function showTab(t,noPush){
   }
  }
  if(t==='search'){viewMode='search';}
- if(t==='favs'){viewMode='favs';favbtn.classList.add('on');run(true)}
+ if(t==='favs'){viewMode='favs';favbtn.classList.add('on');
+  // FAV-DEFAULT-SORT: opening Favourites always starts newest-favourited first,
+  // regardless of whatever sort was left over from a previous search. A saved
+  // filter value must not override this.
+  if([...sortEl.options].some(o=>o.value==='favtime_new'))sortEl.value='favtime_new';
+  run(true)}
  if(t==='follow'){
   const _fs2=document.getElementById('fsort');
   if(_fs2){try{const sv=localStorage.getItem('danbo-fsort');if(sv&&[..._fs2.options].some(o=>o.value===sv))_fs2.value=sv}catch(e){}}
@@ -1408,8 +1423,13 @@ $('navfollow').addEventListener('click',()=>showTab('follow'));
 $('navhistory').addEventListener('click',()=>showTab('history'));
 $('followmore').addEventListener('click',()=>showTab('follow'));
 favbtn.addEventListener('click',()=>{
- viewMode=viewMode==='favs'?'search':'favs';
+ const leaving = viewMode==='favs';
+ viewMode=leaving?'search':'favs';
  favbtn.classList.toggle('on',viewMode==='favs');
+ // FAV-DEFAULT-SORT: the header heart opens Favourites newest-first too.
+ if(viewMode==='favs'&&[...sortEl.options].some(o=>o.value==='favtime_new'))sortEl.value='favtime_new';
+ // FAV-EXIT-RESET: toggling the heart back to search also clears favourites filters.
+ if(leaving){ try{ resetFilters(false); }catch(e){} }
  updateCollectionHeading();
  run(true);scrollTo({top:0});
 });
@@ -1453,7 +1473,9 @@ function applySrc(){
    const b=$(id); if(b) b.style.display = hideRemote ? 'none' : '';
  });
  const fs=$('followsec'); if(fs) fs.style.display = hideRemote ? 'none' : (follows.length?'block':'none');
- if(hideRemote && viewMode==='favs'){viewMode='search';favbtn.classList.remove('on')}
+ if(hideRemote && viewMode==='favs'){viewMode='search';favbtn.classList.remove('on');
+   /* FAV-EXIT-RESET: the source toggle also leaves Favourites. */
+   try{ resetFilters(false); }catch(e){} }
  const _noai=$('noai');
  if(_noai)_noai.style.display = hideRemote ? '' : 'none';
  updateCollectionHeading();

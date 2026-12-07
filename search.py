@@ -108,12 +108,53 @@ def _score_floor(frac):
     return f"score >= {int(frac)}"
 
 
-def search(con, q, sort=None, page=0, limit=None):
+def anim_clause():
+    """FTS match for posts that are animated at all.
+
+    Danbooru tags animations rather than relying on file extension: a gif, webm,
+    mp4 or ugoira all carry one of these. Using the tags keeps the filter on the
+    FTS index (instant) instead of scanning 11M rows on `ext`.
+    """
+    return '("animated" OR "video" OR "ugoira")'
+
+
+def apply_anim(expr, anim):
+    """Fold an animation filter into an existing FTS expression.
+
+    anim is 'only' (animated), 'none' (still images) or falsy (no filter).
+    FTS5 cannot negate without a positive left operand, so 'none' returns ""
+    for the caller to express as an ext predicate instead -- see ANIM_EXTS.
+    """
+    if anim == "only":
+        return f"({expr}) AND {anim_clause()}" if expr else anim_clause()
+    return expr
+
+
+# File extensions that are actually animated. Ugoira are stored as zip and
+# served as webm, so they belong here.
+ANIM_EXTS = ("gif", "mp4", "webm", "zip")
+
+
+def anim_where(anim, col="p.ext"):
+    """SQL predicate for the animation filter, or (None, []).
+
+    'none' uses ext NOT IN rather than FTS: FTS5 has no way to say "every post
+    except these terms" without a positive anchor. ext is not indexed, so the
+    count is slow -- but a page of rows is instant because it stops at LIMIT.
+    """
+    if anim == "none":
+        marks = ",".join("?" * len(ANIM_EXTS))
+        return f"{col} NOT IN ({marks})", list(ANIM_EXTS)
+    return None, []
+
+
+def search(con, q, sort=None, page=0, limit=None, anim=None):
     """Return (rows, elapsed_ms, strategy)."""
     LIM = limit or LIMIT
     tags, neg, filt = parse_query(q)
     order = sort or filt.get("order") or "score"
     expr = fts_expr(tags, neg)
+    expr = apply_anim(expr, anim)
     where, args = [], []
     if filt.get("rating"):
         where.append("p.rating = ?"); args.append(filt["rating"])
@@ -141,6 +182,12 @@ def search(con, q, sort=None, page=0, limit=None):
         cutoff = age_cutoff(age)
         if cutoff:
             where.append("p.created_at >= ?"); args.append(cutoff)
+    # ANIM-SEARCH: 'none' cannot be expressed in FTS5, so it rides the ext column
+    # here in search() as well as in count() -- both need it or the page and the
+    # total disagree.
+    aw, aw_args = anim_where(anim)
+    if aw:
+        where.append(aw); args += aw_args
     extra = (" AND " + " AND ".join(where)) if where else ""
     off = max(0, int(page)) * LIM
     # Time-range ordering needs picking by window width, not a blanket rule.
@@ -378,7 +425,7 @@ COLS = ("p.id, p.created_at, p.md5, p.ext, p.size, p.w, p.h, p.rating, p.score, 
         "p.favs, p.source, p.tags")
 
 
-def count(con, q, cap=20000):
+def count(con, q, cap=20000, anim=None):
     """Total matches for a query, honouring filters — bounded so it can't hang.
 
     A full exact count over 2M+ posts with filters costs 70-190s, which is
@@ -387,6 +434,7 @@ def count(con, q, cap=20000):
     """
     tags, neg, filt = parse_query(q)
     expr = fts_expr(tags, neg)
+    expr = apply_anim(expr, anim)
     if not expr:
         return None, False
     where, args = [], []
@@ -411,6 +459,10 @@ def count(con, q, cap=20000):
         cutoff = age_cutoff(age)
         if cutoff:
             where.append("p.created_at >= ?"); args.append(cutoff)
+    # ANIM-FILTER: 'none' cannot be expressed in FTS5, so it rides the ext column.
+    aw, aw_args = anim_where(anim)
+    if aw:
+        where.append(aw); args += aw_args
     extra = (" AND " + " AND ".join(where)) if where else ""
 
     # Cheap path first: unfiltered counts come straight off the FTS index.

@@ -569,10 +569,14 @@ class H(BaseHTTPRequestHandler):
                     strat = "favorites"
                     capped = False        # favourites are counted exactly
                 else:
-                    rows, _, strat = S.search(con, query, sort=sort, page=page, limit=per)
-                    if query.strip():
+                    anim = (p.get("anim", [""])[0] or "").lower()
+                    if anim not in ("only", "none"):
+                        anim = None
+                    rows, _, strat = S.search(con, query, sort=sort, page=page,
+                                              limit=per, anim=anim)
+                    if query.strip() or anim:
                         try:
-                            total, capped = S.count(con, query)
+                            total, capped = S.count(con, query, anim=anim)
                         except Exception:
                             total, capped = None, False
                 fs = follow_set(con)

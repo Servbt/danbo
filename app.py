@@ -731,23 +731,47 @@ class H(BaseHTTPRequestHandler):
                 # set and a reason rather than raising int().
                 if not raw.lstrip("-").isdigit():
                     if srcw == "rule34" or raw.startswith("r34"):
-                        # R34-RECS: the post itself is not in the local index, but
-                        # the client sends its tags, so related posts can still be
-                        # found in the same world instead of showing nothing.
+                        # R34-RECS-DANBO: recommendations always come from the
+                        # local Danbooru index, even for a Rule34 post. The post
+                        # itself is not in that index, so it is matched on its
+                        # own tags.
+                        #
+                        # recommend() cannot help here: it only anchors on
+                        # identity tags (character/copyright/artist), and a
+                        # Rule34 post is usually general tags only. Its general
+                        # fallback also skips any tag over MAX_JOIN_TAG, and tags
+                        # like 1girl/long_hair are in the millions, so every
+                        # candidate was skipped and the result was empty.
+                        #
+                        # Instead rank a BOUNDED pool: take the narrowest tags,
+                        # let FTS return a capped set, then order that set. This
+                        # is the same shape that made deep search pages flat.
                         tl = [t for t in (p.get("tags", [""])[0] or "").split()
-                              if t and t.isascii() and len(t) > 2][:6]
+                              if t and t.isascii() and len(t) > 3][:6]
                         if not tl:
                             return self._send(200, json.dumps(
                                 {"posts": [], "ms": 0,
                                  "error": "no usable tags for related posts"}))
                         t0 = time.time()
-                        # Drop the post's own id from results; the tag query is
-                        # broad enough to return it.
-                        want = 13
-                        d = R34.search(" ".join(tl), page=0, limit=30,
-                                       sort="score")
-                        out = [x for x in (d.get("posts") or [])
-                               if str(x.get("id")) != str(raw)][:want]
+                        con = db()
+                        expr = S.fts_expr(tl, [])
+                        pool = con.execute(
+                            "SELECT rowid FROM posts_fts WHERE posts_fts MATCH ? "
+                            "ORDER BY rowid DESC LIMIT 4000", (expr,)).fetchall()
+                        if not pool:
+                            return self._send(200, json.dumps(
+                                {"posts": [], "ms": 0,
+                                 "error": "no danbooru posts match those tags"}))
+                        wanted = [r[0] for r in pool]
+                        marks = ",".join("?" * len(wanted))
+                        rows = con.execute(
+                            f"SELECT {S.COLS} FROM posts p WHERE p.id IN ({marks}) "
+                            f"ORDER BY p.score DESC, p.id DESC LIMIT 13",
+                            wanted).fetchall()
+                        favs = fav_ids(con)
+                        fs = follow_set(con)
+                        out = [post_payload(con, rr, favs, follows=fs)
+                               for rr in rows]
                         return self._send(200, json.dumps(
                             {"posts": out, "ms": (time.time() - t0) * 1000}))
                     return self._send(200, json.dumps(

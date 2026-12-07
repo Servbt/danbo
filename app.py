@@ -990,6 +990,13 @@ class H(BaseHTTPRequestHandler):
         so = (sort or "").lower()
         if so == "random":
             random.shuffle(merged)
+        elif so in ("favtime_asc", "favtime"):
+            # FAV-TIME-ASC: the order posts were originally favourited, earliest
+            # first. The default list is already favourited-descending via the
+            # _ts key captured alongside each entry, so ascending is that key
+            # reversed -- no post columns needed, and remote favourites keep
+            # interleaving correctly with local ones.
+            merged.sort(key=lambda x: x[0])
         elif so in ("score", "fav", "date", "date_asc", "id", "old"):
             keys = {}
             for _ts, kind, item in merged:

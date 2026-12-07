@@ -99,14 +99,18 @@ def connect():
     return c
 
 
-def upsert(c, posts):
-    rows = [(
+def post_rows(posts):
+    return [(
         p.get("id"), ts(p.get("created_at")), p.get("md5"), p.get("file_ext"),
         p.get("file_size"), p.get("image_width"), p.get("image_height"),
         p.get("rating"), p.get("score") or 0, p.get("fav_count") or 0,
         1 if p.get("is_pending") else 0, 1 if p.get("is_deleted") else 0,
         (p.get("source") or "")[:512], p.get("tag_string") or "",
     ) for p in posts if p.get("id")]
+
+
+def upsert(c, posts):
+    rows = post_rows(posts)
     if not rows:
         return 0
     # Storage guard runs BEFORE any transaction opens, so a refusal leaves no
@@ -162,6 +166,9 @@ def crawl_band(c, lo, hi):
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "crawl"
+    if mode == "crawl" and len(sys.argv) <= 2 and os.environ.get("DANBO_LO", "1") == "1" and BAND == 50000:
+        from topup import main as sync_all
+        return sync_all([])
     c = connect()
     if mode == "init":
         c.executescript(open(os.path.join(os.path.dirname(__file__), "schema.sql")).read())

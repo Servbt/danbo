@@ -70,6 +70,12 @@ button{color:inherit}
  border:1px solid var(--edge);border-radius:9px;background:transparent;color:var(--fg);cursor:pointer}
 .filter-reset:hover{border-color:var(--acc);color:var(--acc)}
 .filter-reset:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+/* ANIM-BUTTONS: match the reset button, but show the active filter clearly. */
+.animbtn{align-self:end;justify-self:start;padding:8px 14px;font-size:13px;font-weight:650;
+ border:1px solid var(--edge);border-radius:9px;background:transparent;color:var(--fg);cursor:pointer}
+.animbtn:hover{border-color:var(--acc);color:var(--acc)}
+.animbtn:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.animbtn.on{background:var(--soft);border-color:var(--acc);color:var(--acc)}
 #hdr .filters select{color:var(--fg);border:1px solid var(--edge);background:var(--card);border-radius:4px;
  min-height:38px;padding:0 8px;font-size:14px;font-weight:500}
 #hdr #noai{min-height:38px}
@@ -465,6 +471,10 @@ body[data-src-theme="rule34"]{
    <option value="1y">Last year</option>
   </select></div>
   <button id="noai" type="button" aria-pressed="false" style="display:none">Hide AI posts</button>
+  <!-- ANIM-BUTTONS: filter the grid by media type. Mutually exclusive; tapping
+       the active one clears the filter. -->
+  <button id="animonly" type="button" class="animbtn" aria-pressed="false">Animated only</button>
+  <button id="animnone" type="button" class="animbtn" aria-pressed="false">Still images only</button>
   <!-- RESET-FILTERS: restore every filter to its default in one tap. -->
   <button id="filterreset" type="button" class="filter-reset">Reset filters</button>
   </div>
@@ -641,6 +651,8 @@ let posts=[],page=0,loading=false,viewMode='search',curIdx=-1,favSet=new Set();
 // Which world the whole app is pointed at. Persisted so a refresh keeps it.
 // Everything else (search, filters, paging, viewer) is shared code.
 let noAI=false;
+/* ANIM-BUTTONS: '' = all, 'only' = animated, 'none' = still images. */
+let animFilter='';
 let src=(function(){try{return localStorage.getItem('danbo-src')||'danbo'}catch(e){return 'danbo'}})();
 // set when a page returned no NEW rows, so scrolling stops hammering the API
 let atEnd=false;
@@ -720,7 +732,7 @@ async function run(reset,noPush){
   // failure never skips a page — but use this value for BOTH the cache key and
   // the request, which is what was previously going out of step.
   const requestedPage=reset?0:page;
-  const ck=[src,viewMode,q0,sortEl.value,n,requestedPage,noAI,ageEl.value].join('|');
+  const ck=[src,viewMode,q0,sortEl.value,n,requestedPage,noAI,ageEl.value,animFilter].join('|');
   let d=cache.get(ck);
   if(!d){
    const base=viewMode==='favs'?'/api/favs':'/api/search';
@@ -729,7 +741,9 @@ async function run(reset,noPush){
    const extra=(src==='rule34')
      ? `&noai=${noAI?1:0}&range=${encodeURIComponent(ageEl.value||'')}`
        + `&rating=${encodeURIComponent(ratingEl.value||'')}` : '';
-   d=await api(`${base}?q=${encodeURIComponent(q0)}&sort=${sortEl.value}&page=${requestedPage}&n=${n}&src=${src}${extra}`);
+   // ANIM-BUTTONS: Danbooru only -- rule34 has no tag-based animation filter.
+   const animQ=(src!=='rule34'&&animFilter)?`&anim=${animFilter}`:'';
+   d=await api(`${base}?q=${encodeURIComponent(q0)}&sort=${sortEl.value}&page=${requestedPage}&n=${n}&src=${src}${extra}${animQ}`);
    if(d && !d.error) cache.set(ck,d);
   }
   if(pendingSearch)return;
@@ -1040,7 +1054,8 @@ function saveFilters(){
   localStorage.setItem('danbo-rating',ratingEl.value);
   localStorage.setItem('danbo-age',ageEl.value);
   localStorage.setItem('danbo-noai',noAI?'1':'0');
- }catch(e){}
+ localStorage.setItem('danbo-anim',animFilter);
+}catch(e){}
 }
 
 function restoreFilters(){
@@ -1055,7 +1070,28 @@ function restoreFilters(){
   const b=$('noai');
   if(b){ b.classList.add('on'); b.setAttribute('aria-pressed','true'); }
  }
+ /* ANIM-BUTTONS: restore the saved media filter and its pressed state. */
+ const an=get('danbo-anim');
+ if(an==='only'||an==='none'){
+  animFilter=an;
+  syncAnimButtons();
+ }
  syncHeader();
+}
+
+/* ANIM-BUTTONS: one button at a time; tapping the active one clears the filter. */
+function syncAnimButtons(){
+ const o=$('animonly'), n=$('animnone');
+ if(o){ o.classList.toggle('on',animFilter==='only');
+        o.setAttribute('aria-pressed',animFilter==='only'?'true':'false'); }
+ if(n){ n.classList.toggle('on',animFilter==='none');
+        n.setAttribute('aria-pressed',animFilter==='none'?'true':'false'); }
+}
+function setAnimFilter(v){
+ animFilter=(animFilter===v)?'':v;
+ syncAnimButtons();
+ saveFilters();
+ run(true);
 }
 
 function setFiltersOpen(open){
@@ -1078,6 +1114,8 @@ function resetFilters(reload){
  ratingEl.value='';
  ageEl.value='';
  noAI=false;
+ /* ANIM-BUTTONS: the media filter is a filter too. */
+ animFilter=''; syncAnimButtons();
  const b=$('noai');
  if(b){ b.classList.remove('on'); b.setAttribute('aria-pressed','false');
         b.style.background=''; b.style.color=''; b.style.borderColor=''; }
@@ -1523,6 +1561,10 @@ $('noai').addEventListener('click',()=>{
  run(true);
 });
 sortEl.addEventListener('change',()=>{saveFilters();run(true)});
+/* ANIM-BUTTONS: mutually exclusive media-type filters. */
+const ao=$('animonly'), an=$('animnone');
+if(ao) ao.addEventListener('click',()=>setAnimFilter('only'));
+if(an) an.addEventListener('click',()=>setAnimFilter('none'));
 ratingEl.addEventListener('change',()=>{saveFilters();run(true)});
 ageEl.addEventListener('change',()=>{saveFilters();run(true)});
 /* PERPAGE-100: no selector to listen to */

@@ -997,6 +997,10 @@ class H(BaseHTTPRequestHandler):
             # reversed -- no post columns needed, and remote favourites keep
             # interleaving correctly with local ones.
             merged.sort(key=lambda x: x[0])
+        elif so in ("favtime_new", "favtime_desc"):
+            # FAV-TIME-NEW: newest favourited first. This is the default order,
+            # named explicitly so the UI can select it when opening Favourites.
+            merged.sort(key=lambda x: x[0], reverse=True)
         elif so in ("score", "fav", "date", "date_asc", "id", "old"):
             keys = {}
             for _ts, kind, item in merged:

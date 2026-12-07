@@ -742,7 +742,11 @@ async function run(reset,noPush){
      ? `&noai=${noAI?1:0}&range=${encodeURIComponent(ageEl.value||'')}`
        + `&rating=${encodeURIComponent(ratingEl.value||'')}` : '';
    // ANIM-BUTTONS: Danbooru only -- rule34 has no tag-based animation filter.
-   const animQ=(src!=='rule34'&&animFilter)?`&anim=${animFilter}`:'';
+   // Favourites are excluded here on purpose: /api/favs pages a merged local +
+   // remote store, so filtering server-side would shorten pages unpredictably.
+   // Favourites are instead filtered on the client in render(), which is exact
+   // and instant because the rows are already in hand.
+   const animQ=(src!=='rule34'&&animFilter&&viewMode!=='favs')?`&anim=${animFilter}`:'';
    d=await api(`${base}?q=${encodeURIComponent(q0)}&sort=${sortEl.value}&page=${requestedPage}&n=${n}&src=${src}${extra}${animQ}`);
    if(d && !d.error) cache.set(ck,d);
   }
@@ -773,7 +777,12 @@ async function run(reset,noPush){
   // note: we only remember the grid AFTER it is repopulated (below), never an
   // empty transient state
   const beforeCount=posts.length;
-  (d.posts||[]).forEach(p=>{if(ids.has(p.id))return;ids.add(p.id);posts.push(p);
+  (d.posts||[]).forEach(p=>{if(ids.has(p.id))return;
+   // ANIM-CLIENT: favourites are filtered here rather than on the server, so a
+   // tap is instant and pages of the merged store stay full. ext is already on
+   // every row.
+   if(viewMode==='favs'&&animFilter&&!matchesAnim(p))return;
+   ids.add(p.id);posts.push(p);
    if(p.fav)favSet.add(p.id);g.appendChild(card(p))});
   // Nothing new arrived on a scroll load -> we are at the end. Stop requesting
   // further pages; otherwise every scroll event re-fetches the same page.
@@ -1077,6 +1086,16 @@ function restoreFilters(){
   syncAnimButtons();
  }
  syncHeader();
+}
+
+/* ANIM-CLIENT: is this row animated? Extensions are the source of truth here,
+   and 'jpeg' occurs as well as 'jpg' in real rows, so both still-image forms
+   are excluded from the animated set explicitly. */
+const ANIMATED_EXTS={'gif':1,'mp4':1,'webm':1,'zip':1};
+function matchesAnim(p){
+ const e=String(p&&p.ext||'').toLowerCase();
+ const isAnim=!!ANIMATED_EXTS[e];
+ return animFilter==='only'?isAnim:!isAnim;
 }
 
 /* ANIM-BUTTONS: one button at a time; tapping the active one clears the filter. */

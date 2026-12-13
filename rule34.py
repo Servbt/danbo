@@ -7,7 +7,8 @@ A booru, so the shape is close to Danbooru — but it differs in ways that matte
   key the host answers `"Missing authentication..."` with HTTP 200, so a
   response must be checked for a JSON list before it is trusted.
 - Paging is by `pid` (0-based page index), not an offset.
-- Tags are plain strings with no local dictionary and no counts.
+- Post searches require credentials. Public autocomplete supplies ranked tags
+  and counts independently of the post search API.
 - The CDN serves images without a Referer, unlike Pixiv.
 
 No crawling and no local storage: this is a search pass-through.
@@ -510,24 +511,23 @@ def search_range(tags, page=0, limit=42, sort="", exclude_ai=False,
             "exclude_ai": bool(exclude_ai), "sorted_by": asked or "date"}
 
 
-def suggest(word, limit=10, timeout=15):
-    """Tag suggestions by name prefix. rule34 returns XML even for json=1."""
-    import re as _re
-    k, u = _creds()
-    q = urllib.parse.urlencode({
-        "page": "dapi", "s": "tag", "q": "index",
-        "name_pattern": (word or "") + "%", "limit": limit,
-        "api_key": k, "user_id": u,
-    })
-    req = urllib.request.Request(BASE + "?" + q, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        text = r.read().decode("utf-8", "replace")
-    out = []
-    for m in _re.finditer(r'<tag[^>]*name="([^"]+)"[^>]*count="(\d+)"[^>]*>', text):
-        out.append({"name": m.group(1), "category": "general",
-                    "count": int(m.group(2))})
-    if not out:
-        for m in _re.finditer(r'<tag[^>]*count="(\d+)"[^>]*name="([^"]+)"', text):
-            out.append({"name": m.group(2), "category": "general",
-                        "count": int(m.group(1))})
-    return out[:limit]
+def suggest(word, limit=10, timeout=4):
+    """Preserve Rule34's autocomplete ranking, display labels and insertion values."""
+    word = word.strip()
+    if not word:
+        return []
+    query = urllib.parse.urlencode({"q": word})
+    request = urllib.request.Request(
+        "https://api.rule34.xxx/autocomplete.php?" + query, headers={"User-Agent": UA})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        items = json.load(response)
+    if not isinstance(items, list):
+        raise Rule34Error("Unexpected autocomplete response")
+    suggestions = []
+    for item in items[:limit]:
+        if not isinstance(item, dict) or not isinstance(item.get("value"), str):
+            raise Rule34Error("Invalid autocomplete entry")
+        name = item["value"]
+        label = item.get("label")
+        suggestions.append({"name": name, "label": label if isinstance(label, str) else name})
+    return suggestions

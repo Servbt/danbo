@@ -967,9 +967,11 @@ async function toggleFav(id,btn,selectedPost){
 
 /* ---------------- autocomplete ---------------- */
 let acTimer,acItems=[],acIdx=-1,acRequest=0;
+let acToken=null;
 function closeSuggestions(){
  clearTimeout(acTimer);
  acRequest++;
+ acToken=null;
  acItems=[];
  acIdx=-1;
  ac.style.display='none';
@@ -978,32 +980,41 @@ function closeSuggestions(){
 }
 q.addEventListener('input',()=>{
  closeSuggestions();
- const v=q.value.split(' ').pop();
- if(!v)return;
+ const remote=src==='rule34';
+ const caret=remote?q.selectionStart:q.value.length;
+ const start=q.value.lastIndexOf(' ',caret-1)+1;
+ const nextSpace=q.value.indexOf(' ',caret);
+ const end=nextSpace<0?q.value.length:nextSpace;
+ const exclude=remote && q.value[start]==='-';
+ const word=q.value.slice(start+Number(exclude),caret);
+ if(!word)return;
+ acToken={start:start+Number(exclude),end};
  const request=acRequest;
  acTimer=setTimeout(async()=>{
-  const items=await api('/api/suggest?q='+encodeURIComponent(v));
+  const params=new URLSearchParams({q:word,src});
+  const items=await api('/api/suggest?'+params);
   if(request!==acRequest || !Array.isArray(items) || !items.length)return;
   acItems=items;
-  ac.innerHTML=acItems.map((t,i)=>`<div id="ac-tag-${i}" role="option" aria-selected="false" data-i="${i}"><span>${esc(t.name)}</span>
-   <small>${esc(t.cat||t.category)} · ${(t.count||0).toLocaleString()}</small></div>`).join('');
+  ac.innerHTML=acItems.map((t,i)=>{
+   const detail=t.label?'':`<small>${t.fallback?'Danbooru · ':''}${esc(t.cat||t.category)} · ${(t.count||0).toLocaleString()}</small>`;
+   return `<div id="ac-tag-${i}" role="option" aria-selected="false" data-i="${i}"><span>${esc(t.label||t.name)}</span>${detail}</div>`;
+  }).join('');
   ac.style.display='block';
   q.setAttribute('aria-expanded','true');
- },90);
+ },remote?220:90);
 });
 ac.addEventListener('mousedown',e=>e.preventDefault());
 ac.addEventListener('click',e=>{const d=e.target.closest('div[data-i]');if(d)pick(+d.dataset.i)});
 function pick(i){
- const t=acItems[i];if(!t)return;
- const parts=q.value.split(' ');
- parts[parts.length-1]=t.name;
- // Trailing space so the next tag can be typed straight away without gluing
- // onto this one ("1girlblue_eyes").
- q.value=parts.join(' ')+' ';
+ const t=acItems[i];if(!t||!acToken)return;
+ const {start,end}=acToken;
+ // Keep neighboring tags and the exclusion sign when editing a multi-tag search.
+ q.value=q.value.slice(0,start)+t.name+(q.value.slice(end)||' ');
+ const caret=start+t.name.length+1;
  closeSuggestions();
  run(true);
  q.focus();
- q.setSelectionRange(q.value.length,q.value.length);
+ q.setSelectionRange(caret,caret);
 }
 q.addEventListener('keydown',e=>{
  if(e.isComposing)return;

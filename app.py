@@ -934,13 +934,25 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"posts": [], "error": str(e), "ms": 0}))
 
         if u.path == "/api/suggest":
-            # Both search modes share the local tag dictionary, including older
-            # clients that still send a source with their autocomplete requests.
+            word = p.get("q", [""])[0]
+            remote = pick_source(p) == "rule34"
+            if remote:
+                try:
+                    suggestions = R34.suggest(word)
+                except (OSError, ValueError, R34.Rule34Error):
+                    # An upstream error can use the local dictionary. An empty
+                    # list is a valid Rule34 result and should stay empty.
+                    pass
+                else:
+                    return self._send(200, json.dumps(suggestions))
             try:
-                rows = S.suggest(db(), p.get("q", [""])[0])
-                return self._send(200, json.dumps([
-                    {"name": r[0], "cat": CATNAME.get(r[1], "general"), "count": r[2]}
-                    for r in rows]))
+                rows = S.suggest(db(), word)
+                suggestions = [{"name": name, "cat": CATNAME.get(category, "general"), "count": count}
+                               for name, category, count in rows]
+                if remote:
+                    for suggestion in suggestions:
+                        suggestion["fallback"] = True
+                return self._send(200, json.dumps(suggestions))
             except Exception:
                 return self._send(200, "[]")
         if u.path == "/img":

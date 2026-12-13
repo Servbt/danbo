@@ -69,7 +69,7 @@ def local_path(post_id, kind, fallback_kinds=None):
 
 def best_for(post_id):
     """Prefer original, then sample, then thumb — used when the CDN is gone."""
-    return local_path(post_id, "original", ["sample", "thumb"])
+    return local_path(post_id, "original", ["sample", "thumb720", "thumb"])
 
 
 def is_preserved(post_id):

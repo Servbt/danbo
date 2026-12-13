@@ -227,6 +227,7 @@ def post_payload(con, r, favs, big=False, follows=None):
         "source_page": pixiv_artwork_url(r[10] or ""),
         "tagcats": [cats.get(t, "general") for t in tags],
         "thumb": ur.get("thumb720" if big else "thumb360") or ur.get("thumb180") or "",
+        "thumb720": ur.get("thumb720") or "",
         "sample": ur.get("sample") or ur.get("thumb720") or "",
         "original": ur.get("original") or "",
         "page": f"https://danbooru.donmai.us/posts/{r[0]}",
@@ -1159,7 +1160,7 @@ class H(BaseHTTPRequestHandler):
         kind = kind or "thumb"
         if post_id:
             path = MC.local_path(post_id, kind)
-            if not path:
+            if not path and kind not in ("thumb", "thumb720"):
                 # Not cached under this kind. If this post is a preserved
                 # favourite, fall back to the best copy we hold — that is what
                 # keeps a Danbooru-deleted favourite displaying.
@@ -1173,7 +1174,14 @@ class H(BaseHTTPRequestHandler):
     def _serve_local(self, post_id, kind, rng=None, gone=None):
         """Serve our own copy of an asset, with Range support."""
         path = MC.local_path(post_id, kind)
-        if not path and MC.is_preserved(post_id):
+        if not path and kind in ("thumb", "thumb720"):
+            # A grid image must never fall back to a preserved video or ZIP.
+            # The browser retries the small preview if the HD request fails.
+            if kind == "thumb" and MC.is_preserved(post_id):
+                path = MC.local_path(post_id, "thumb720", ["sample", "original"])
+                if path and not path.lower().endswith((".jpg", ".jpeg", ".webp", ".png", ".gif")):
+                    path = None
+        elif not path and MC.is_preserved(post_id):
             path = MC.best_for(post_id)
         if not path:
             return self._send(gone or 404, b"", "text/plain")

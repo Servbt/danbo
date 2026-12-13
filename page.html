@@ -817,6 +817,32 @@ async function run(reset,noPush){
  }
 }
 
+// Use the same proxy URLs as the viewer so Rule34 samples can be reused.
+// Video samples may be actual clips. Only still images belong in a grid.
+function previewUrl(p){
+ if(p.thumb720)return imgUrl(p.thumb720,p.id,'thumb720');
+ if(p.source==='rule34' && p.sample && p.sample!==p.thumb &&
+    /\.(?:jpe?g|webp|png|avif)(?:[?#]|$)/i.test(p.sample)){
+  // Some posts have no separate sample. Keep large originals out of the grid.
+  const compact=p.w>0 && p.h>0 && p.w*p.h<=1280*1280;
+  if(p.sample!==p.original || compact)return imgUrl(p.sample,p.id,'sample');
+ }
+ return p.thumb?imgUrl(p.thumb,p.id,'thumb'):'';
+}
+
+function loadPreview(img,p){
+ const url=previewUrl(p);
+ if(!url)return;
+ const fallback=p.thumb && imgUrl(p.thumb,p.id,'thumb');
+ if(fallback && fallback!==url){
+  img.onerror=()=>{
+   img.onerror=null;
+   if(img.getAttribute('src')===url)img.src=fallback;
+  };
+ }
+ img.src=url;
+}
+
 function card(p,openPost,historyDetail){
  const item=document.createElement('article');
  item.className='card';
@@ -840,7 +866,7 @@ function card(p,openPost,historyDetail){
  item.innerHTML=`<button type="button" class="card-open">
    <span class="card-media"><img loading="lazy" decoding="async" data-gif="${ext==='gif'?1:0}"
     data-anim="${ext==='gif'?esc(imgUrl(p.original||p.sample,p.id,'original')):''}"
-    src="${esc(imgUrl(p.thumb,p.id,'thumb'))}" alt="">
+    alt="">
     ${marker?'<span class="media-badge">'+marker+'</span>':''}</span>
    <span class="card-caption"><span class="card-title">${esc(title)}</span>
     <span class="card-meta">${esc(parts.join(' · '))}</span></span>
@@ -849,6 +875,7 @@ function card(p,openPost,historyDetail){
     aria-label="${favLabel}" title="${favLabel}" aria-pressed="${saved}">
     <svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><use href="#gallery-heart"/></svg>
   </button>`;
+ loadPreview(item.querySelector('img'),p);
  /* FOLLOW-CTX-FALLBACK: the fallback called openView(p.id) with no context, so
     openView searched the home `posts` array, missed a followed/related post, and
     returned silently — the card looked dead. Pass the post's own list through. */
@@ -863,9 +890,10 @@ function tile(p,caption){
  d.type='button';
  d.className='tile';
  const isVid=isVideo(p);
- d.innerHTML=`<img loading="lazy" src="${imgUrl(p.thumb,p.id,'thumb')}" alt="">
+ d.innerHTML=`<img loading="lazy" decoding="async" alt="">
   ${isVid?'<span class="vbadge">▶</span>':''}
   <div class="cap">${esc(caption||('#'+p.id))}</div>`;
+ loadPreview(d.querySelector('img'),p);
  d.addEventListener('click',()=>{
   // Open the tile in ITS OWN list, not the currently-open one. Passing ctx and
   // filtering `posts` was the bug that made recommendation clicks do nothing:
@@ -1726,7 +1754,9 @@ function setStage(p){
   mv.controls=true;mv.loop=true;mv.playsInline=true;mv.preload='metadata';
   mv.setAttribute('playsinline','');mv.setAttribute('webkit-playsinline','');
   mv.setAttribute('aria-label',p.title||'Video for post '+(p.src_id||p.id));
-  if(p.sample||p.thumb) mv.poster=imgUrl(p.thumb||p.sample,p.id,'thumb');
+  const poster=new Image();
+  poster.onload=()=>{mv.poster=poster.src};
+  loadPreview(poster,p);
   /* UGOIRA-PLAYS: use the .webm at the sample path for a zip post; the original
      is a zip of frames and cannot play. */
   mv.src = ugoira ? imgUrl(p.sample,p.id,'sample') : imgUrl(url,p.id,'original');
@@ -2499,8 +2529,9 @@ let r34Posts=[], r34Ids=new Set(), r34Page=0, r34AtEnd=false, r34Loading=false, 
 function r34Card(p){
  const a=document.createElement('a');
  a.className='card';
- a.innerHTML=`<img loading="lazy" src="${imgUrl(p.thumb,'','thumb')}" alt="">
+ a.innerHTML=`<img loading="lazy" decoding="async" alt="">
   <div class="badge">${esc((p.rating||'q').toUpperCase())} · #${p.src_id}</div>`;
+ loadPreview(a.querySelector('img'),p);
  a.onclick=ev=>{ev.preventDefault();openR34(p)};
  return a;
 }
@@ -2614,7 +2645,7 @@ async function pxfLoad(force){
 
 
 /* ---------------- Animated GIF thumbnails ----------------
- * A gif post's 360px thumbnail is a static JPG, so grids looked dead. The
+ * A GIF post's thumbnail is a static image, so grids looked dead. The
  * animated source is the original file, which is much larger, so a card only
  * swaps once it nears the viewport, only once, and keeps its still frame until
  * the animation has decoded. This keeps a 100-card grid from pulling tens of MB.

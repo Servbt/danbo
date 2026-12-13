@@ -8,7 +8,7 @@
 -- One row per cached file. A post can have several (thumb + sample + original).
 CREATE TABLE IF NOT EXISTS media_cache (
   post_id    INTEGER NOT NULL,
-  kind       TEXT NOT NULL,          -- 'thumb' | 'sample' | 'original'
+  kind       TEXT NOT NULL,          -- 'thumb' | 'thumb720' | 'sample' | 'original'
   path       TEXT NOT NULL,          -- relative to the media dir
   bytes      INTEGER NOT NULL,
   mime       TEXT,

@@ -1724,6 +1724,26 @@ function showViewer(p){
  viewerPost=p;
 }
 
+// Keep each rendition paired with its own cache key, even on fallback.
+function loadViewerImage(img,p,unavailable){
+ const seen=new Set();
+ const urls=[];
+ for(const kind of ['original','sample','thumb720','thumb']){
+  const url=p[kind];
+  if(!url || seen.has(url))continue;
+  seen.add(url);
+  urls.push(imgUrl(url,p.id,kind));
+ }
+ const next=()=>{
+  if(urls.length){img.src=urls.shift();return}
+  img.onerror=null;
+  img.removeAttribute('src');
+  unavailable();
+ };
+ img.onerror=next;
+ next();
+}
+
 function setStage(p){
  const stage=$('vstage'), notice=$('vnotice');
  const ext=(p.ext||'').toLowerCase();
@@ -1732,10 +1752,7 @@ function setStage(p){
     video is what makes it play instead of showing a still. */
  const ugoira=ext==='zip';
  const video=ext==='mp4'||ext==='webm'||ugoira;
- const original=video||ext==='gif';
- const url=original?(p.original||p.sample||p.thumb):(p.sample||p.thumb||p.original);
- /* for ugoira the zip itself is not playable, so prefer the webm sample */
- const mediaUrl=ugoira?(p.sample||p.thumb):url;
+ const url=ugoira?p.sample:(p.original||p.sample||p.thumb720||p.thumb);
  const key=JSON.stringify([p.id,url,video]);
  if(stage.dataset.media===key)return;
  stage.dataset.media=key;
@@ -1767,13 +1784,10 @@ function setStage(p){
   return;
  }
  vimg.alt=p.title||'Image for post '+(p.src_id||p.id);
- const fallback=p.thumb?imgUrl(p.thumb,p.id,'thumb'):'';
- vimg.onerror=()=>{
-  if(fallback&&vimg.getAttribute('src')!==fallback){vimg.src=fallback;return}
+ loadViewerImage(vimg,p,()=>{
   vimg.style.display='none';
   notice.textContent='Image unavailable';
- };
- vimg.src=imgUrl(url,p.id,original?'original':'sample');
+ });
 }
 
 function setViewerFavorite(on){
@@ -2189,26 +2203,18 @@ function fsSync(){
  if(!fsview || fsview.hidden) return;
  const p=posts[curIdx];
  if(!p){ fsclose(); return; }
- const ext=(p.ext||'').toLowerCase();
- const video=(ext==='mp4'||ext==='webm');
- if(video){
-  // Video needs its own element; reuse the stage's current source rather than
-  // resolving a second time, so the two never disagree about which file plays.
+ if(isVideo(p)){
+  fsimg.onerror=null;
+  fsimg.removeAttribute('src');
   fsnotice.textContent='Video plays in the normal view';
   fsnotice.style.display='block';
   return;
  }
  fsnotice.style.display='none';
- /* FS-GIF-ANIMATED: for a GIF the sample is a static JPG — a single frame — so
-    full screen showed a still picture. The animation only exists in the original
-    file, so GIFs use that and everything else uses the sample.
-    FS-USE-SAMPLE: the sample is the display rendition; the original is routinely
-    many megabytes, and downloading it per swipe is what made paging slow. */
- const isGif=(ext==='gif');
- const url=isGif
-   ? imgUrl(p.original||p.sample||p.thumb,p.id,'original')
-   : imgUrl(p.sample||p.thumb||p.original,p.id,'sample');
- if(fsimg.getAttribute('src')!==url) fsimg.src=url;
+ loadViewerImage(fsimg,p,()=>{
+  fsnotice.textContent='Image unavailable';
+  fsnotice.style.display='block';
+ });
  fsFavSync();
 }
 
@@ -2226,6 +2232,7 @@ function fsclose(){
  fsview.hidden=true;
  fsview.setAttribute('aria-hidden','true');
  document.body.classList.remove('fs-open');
+ fsimg.onerror=null;
  fsimg.removeAttribute('src');
 }
 

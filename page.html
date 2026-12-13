@@ -982,7 +982,7 @@ q.addEventListener('input',()=>{
  if(!v)return;
  const request=acRequest;
  acTimer=setTimeout(async()=>{
-  const items=await api('/api/suggest?q='+encodeURIComponent(v)+'&src='+encodeURIComponent(src));
+  const items=await api('/api/suggest?q='+encodeURIComponent(v));
   if(request!==acRequest || !Array.isArray(items) || !items.length)return;
   acItems=items;
   ac.innerHTML=acItems.map((t,i)=>`<div id="ac-tag-${i}" role="option" aria-selected="false" data-i="${i}"><span>${esc(t.name)}</span>

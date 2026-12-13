@@ -20,7 +20,6 @@ import search as S
 import pixiv as PIX
 import pixivfeed as PXF
 import rule34 as R34
-import rule34video as R34V
 import r34tagcache as TC
 import recommend as R
 import mediacache as MC
@@ -935,12 +934,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"posts": [], "error": str(e), "ms": 0}))
 
         if u.path == "/api/suggest":
-            if pick_source(p) == "rule34":
-                try:
-                    return self._send(200, json.dumps(
-                        R34.suggest(p.get("q", [""])[0], limit=10)))
-                except Exception:
-                    return self._send(200, "[]")
+            # Both search modes share the local tag dictionary, including older
+            # clients that still send a source with their autocomplete requests.
             try:
                 rows = S.suggest(db(), p.get("q", [""])[0])
                 return self._send(200, json.dumps([

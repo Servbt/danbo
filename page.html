@@ -218,6 +218,7 @@ nav button #navsrcic{width:21px;border:1px solid currentColor;border-radius:4px;
  width:100%;height:clamp(380px,82vh,1180px);height:clamp(380px,82svh,1180px);
  overflow:hidden;background:var(--v-mat);border:1px solid var(--v-line);border-radius:12px;touch-action:pan-y pinch-zoom}
 .vstage img,.vstage video{display:block;max-width:100%;max-height:100%;object-fit:contain}
+img.viewer-preview{width:100%;height:100%}
 .vstage video{width:100%;height:100%;background:#101010}
 .varrow{position:absolute;z-index:2;top:50%;transform:translateY(-50%);width:44px;height:44px;
  border-color:#ffffff3d;border-radius:50%;background:#211f1ed9;color:white}
@@ -1724,24 +1725,50 @@ function showViewer(p){
  viewerPost=p;
 }
 
-// Keep each rendition paired with its own cache key, even on fallback.
-function loadViewerImage(img,p,unavailable){
+// Each viewer owns its pending download. A swipe or close invalidates it.
+const viewerLoads=new WeakMap();
+function clearViewerImage(img){
+ const pending=viewerLoads.get(img);
+ viewerLoads.delete(img);
+ delete img.dataset.viewerKey;
+ if(pending)pending.removeAttribute('src');
+ img.onerror=null;
+ img.classList.remove('viewer-preview');
+ img.removeAttribute('src');
+}
+
+async function loadViewerImage(img,p,unavailable){
+ const key=JSON.stringify([p.id,p.original||p.sample||p.thumb720||p.thumb]);
+ if(img.dataset.viewerKey===key)return;
+ clearViewerImage(img);
+ img.dataset.viewerKey=key;
+ const pending=new Image();
+ viewerLoads.set(img,pending);
+ if(p.thumb || p.thumb720){
+  img.classList.add('viewer-preview');
+  loadPreview(img,p);
+ }
+ // Decode offscreen so a slow or broken original never replaces a good still.
  const seen=new Set();
- const urls=[];
  for(const kind of ['original','sample','thumb720','thumb']){
   const url=p[kind];
   if(!url || seen.has(url))continue;
   seen.add(url);
-  urls.push(imgUrl(url,p.id,kind));
- }
- const next=()=>{
-  if(urls.length){img.src=urls.shift();return}
+  pending.src=imgUrl(url,p.id,kind);
+  try{await pending.decode()}
+  catch{
+   if(viewerLoads.get(img)!==pending)return;
+   continue;
+  }
+  if(viewerLoads.get(img)!==pending)return;
+  viewerLoads.delete(img);
   img.onerror=null;
-  img.removeAttribute('src');
-  unavailable();
- };
- img.onerror=next;
- next();
+  img.classList.remove('viewer-preview');
+  img.src=pending.src;
+  return;
+ }
+ clearViewerImage(img);
+ unavailable();
 }
 
 function setStage(p){
@@ -1759,10 +1786,10 @@ function setStage(p){
  notice.textContent='';
  const old=stage.querySelector('video');
  if(old){old.pause();old.remove()}
- vimg.onerror=null;
+ if(video||!url)clearViewerImage(vimg);
  vimg.hidden=video||!url;
  vimg.style.display=vimg.hidden?'none':'';
- if(!url){vimg.removeAttribute('src');notice.textContent='Media unavailable';return}
+ if(!url){notice.textContent='Media unavailable';return}
  if(video){
   const mv=document.createElement('video');
   /* PRELOAD-METADATA: the full file is not needed before playback starts; a
@@ -2091,6 +2118,7 @@ function restoreMainGrid(){
 }
 
 function closeView(noHistory){
+ clearViewerImage(vimg);
  const video=$('vstage').querySelector('video');
  if(video){video.pause();video.remove()}
  delete $('vstage').dataset.media;
@@ -2204,8 +2232,7 @@ function fsSync(){
  const p=posts[curIdx];
  if(!p){ fsclose(); return; }
  if(isVideo(p)){
-  fsimg.onerror=null;
-  fsimg.removeAttribute('src');
+  clearViewerImage(fsimg);
   fsnotice.textContent='Video plays in the normal view';
   fsnotice.style.display='block';
   return;
@@ -2232,8 +2259,7 @@ function fsclose(){
  fsview.hidden=true;
  fsview.setAttribute('aria-hidden','true');
  document.body.classList.remove('fs-open');
- fsimg.onerror=null;
- fsimg.removeAttribute('src');
+ clearViewerImage(fsimg);
 }
 
 /* FS-HEART-BTN: the button reflects real state and toggles like the viewer's

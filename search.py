@@ -188,6 +188,15 @@ def search(con, q, sort=None, page=0, limit=None, anim=None):
     aw, aw_args = anim_where(anim)
     if aw:
         where.append(aw); args += aw_args
+    # HOT-POOL: "hot" sorts on a computed expression, which cannot use an index,
+    # so applied to the whole archive it evaluates every row (>400s). Bounding
+    # the candidates here rather than at each of the eight query sites below
+    # means every path -- tag-filtered or not -- inherits the same window.
+    # 14 days is far wider than the 2 days Danbooru ranks over, so nothing
+    # genuinely hot is dropped, and the pool sorts in ~2s.
+    if (order or "").lower() == "hot":
+        where.append("p.score > 0 AND p.created_at >= %d"
+                     % (int(time.time()) - 14 * 86400))
     extra = (" AND " + " AND ".join(where)) if where else ""
     off = max(0, int(page)) * LIM
     # Time-range ordering needs picking by window width, not a blanket rule.
@@ -201,11 +210,20 @@ def search(con, q, sort=None, page=0, limit=None, anim=None):
     # large enough that most high-score posts qualify anyway.
     NARROW = 90 * 86400
     age_active = bool(filt.get("age")) and filt["age"] not in ("any", "all", "0", "")
-    if age_active and order in ("score", "fav"):
+    if age_active and order in ("score", "fav", "hot"):
         cutoff_ts = age_cutoff(filt["age"])
         if cutoff_ts and (time.time() - cutoff_ts) <= NARROW:
             order = "date"
+    # HOT-RANK: Danbooru's order:rank formula, taken from its own source
+    # (app/models/post.rb, the "rank" case):
+    #     log(3, score) + (epoch(created_at) - epoch('2005-05-24')) / 35000
+    # A fixed recency boost dominates, so "hot" is recent AND well-scored, not
+    # "highest score ever". score>0 excludes downvoted posts, as Danbooru does.
+    # SQLite's log(B, X) is base-B, unlike PostgreSQL's log(X) which is base 10.
+    HOT_EPOCH = 1116936000   # 2005-05-24 UTC
     order_sql = {
+        "hot": "(CASE WHEN p.score > 0 THEN log(3.0, p.score) ELSE -100 END)"
+               " + ((p.created_at - %d) / 35000.0) DESC, p.id DESC" % HOT_EPOCH,
         "score": "p.score DESC, p.id DESC",
         "new": "p.id DESC",
         "old": "p.id ASC",
@@ -382,8 +400,10 @@ def search(con, q, sort=None, page=0, limit=None, anim=None):
         # DESC-POOL: a descending sort has to draw its pool from the newest ids.
         # The full-text index yields hits in rowid order, so an unbounded pool is
         # the oldest slice and a DESC sort over it silently returns old posts.
-        # which sorts want the NEWEST rows; score/fav rank the whole set instead
-        descending = order in ("id", "new", "date")
+        # which sorts want the NEWEST rows; score/fav rank the whole set instead.
+        # `hot` MUST be here: its 14-day window rejects the oldest slice almost
+        # entirely, so drawing from the bottom returned zero rows in 9s.
+        descending = order in ("id", "new", "date", "hot")
         if descending:
             # Take the pool from the newest end: ORDER BY rowid DESC inside the
             # full-text scan. Bounding by a rowid range still scanned upward from
@@ -418,7 +438,11 @@ def search(con, q, sort=None, page=0, limit=None, anim=None):
 
 # Orders that map to an existing index, so they can be walked rank-first.
 # `random` is deliberately excluded: it must consider every match.
-INDEXED_ORDERS = {"score", "id", "new", "old", "fav", "date", "date_asc"}
+# HOT-ORDER: `hot` belongs here too. It sorts on a computed expression, but its
+# candidates are already bounded to the last 14 days by HOT-POOL, so the bounded
+# pool walk handles it like the other indexed sorts. Leaving it out sent it to
+# the generic fallback, which sorted the whole match set and returned nothing.
+INDEXED_ORDERS = {"score", "id", "new", "old", "fav", "date", "date_asc", "hot"}
 
 
 COLS = ("p.id, p.created_at, p.md5, p.ext, p.size, p.w, p.h, p.rating, p.score, "

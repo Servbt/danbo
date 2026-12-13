@@ -449,6 +449,7 @@ body[data-src-theme="rule34"]{
   <div class="filters" role="group" aria-label="Search filters">
   <div class="filter-field"><label for="sort">Sort by</label><select id="sort">
    <option value="score">Top scored</option>
+   <option value="hot">🔥 Hot</option>
    <option value="date">Newest upload</option>
    <option value="date_asc">Oldest upload</option>
    <option value="id">Newest id</option>
@@ -474,6 +475,11 @@ body[data-src-theme="rule34"]{
   <button id="noai" type="button" aria-pressed="false" style="display:none">Hide AI posts</button>
   <!-- ANIM-BUTTONS: filter the grid by media type. Mutually exclusive; tapping
        the active one clears the filter. -->
+  <!-- HOT-BUTTON: jumps the sort to Danbooru's order:rank. Tapping it while
+       already on Hot returns to the default sort, so it behaves like a toggle
+       rather than a one-way switch. -->
+  <button id="hotbtn" type="button" class="animbtn" aria-pressed="false"
+          title="High-scoring and recent, using Danbooru's order:rank formula">🔥 Hot</button>
   <button id="animonly" type="button" class="animbtn" aria-pressed="false">Animated only</button>
   <button id="animnone" type="button" class="animbtn" aria-pressed="false">Still images only</button>
   <!-- RESET-FILTERS: restore every filter to its default in one tap. -->
@@ -1113,6 +1119,8 @@ function restoreFilters(){
  const get=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
  const set=(el,k)=>{const v=get(k); if(v!==null&&[...el.options].some(o=>o.value===v)) el.value=v;};
  set(sortEl,'danbo-sort');
+ /* HOT-BUTTON: reflect a restored Hot sort in the button state. */
+ syncHotButton();
  set(ratingEl,'danbo-rating');
  set(ageEl,'danbo-age');
  const ai=get('danbo-noai');
@@ -1141,6 +1149,21 @@ function matchesAnim(p){
 }
 
 /* ANIM-BUTTONS: one button at a time; tapping the active one clears the filter. */
+/* HOT-BUTTON: the button is a shortcut for the sort dropdown, so it stays in
+   sync with whatever the dropdown says rather than holding its own state. */
+function syncHotButton(){
+ const b=$('hotbtn'); if(!b)return;
+ const on = sortEl.value === 'hot';
+ b.classList.toggle('on', on);
+ b.setAttribute('aria-pressed', on?'true':'false');
+}
+function toggleHot(){
+ // Toggle: on Hot -> back to the default sort; otherwise switch to Hot.
+ sortEl.value = (sortEl.value === 'hot') ? 'score' : 'hot';
+ syncHotButton();
+ saveFilters();
+ run(true);
+}
 function syncAnimButtons(){
  const o=$('animonly'), n=$('animnone');
  if(o){ o.classList.toggle('on',animFilter==='only');
@@ -1177,6 +1200,8 @@ function resetFilters(reload){
  noAI=false;
  /* ANIM-BUTTONS: the media filter is a filter too. */
  animFilter=''; syncAnimButtons();
+ /* HOT-BUTTON: resetting filters also clears Hot. */
+ syncHotButton();
  const b=$('noai');
  if(b){ b.classList.remove('on'); b.setAttribute('aria-pressed','false');
         b.style.background=''; b.style.color=''; b.style.borderColor=''; }
@@ -1621,7 +1646,10 @@ $('noai').addEventListener('click',()=>{
  saveFilters();
  run(true);
 });
-sortEl.addEventListener('change',()=>{saveFilters();run(true)});
+sortEl.addEventListener('change',()=>{saveFilters();syncHotButton();run(true)});
+/* HOT-BUTTON */
+const hb=$('hotbtn');
+if(hb) hb.addEventListener('click',toggleHot);
 /* ANIM-BUTTONS: mutually exclusive media-type filters. */
 const ao=$('animonly'), an=$('animnone');
 if(ao) ao.addEventListener('click',()=>setAnimFilter('only'));

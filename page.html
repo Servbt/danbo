@@ -980,15 +980,16 @@ function closeSuggestions(){
 }
 q.addEventListener('input',()=>{
  closeSuggestions();
- const remote=src==='rule34';
- const caret=remote?q.selectionStart:q.value.length;
+ const caret=q.selectionStart??q.value.length;
+ if(!caret)return;
  const start=q.value.lastIndexOf(' ',caret-1)+1;
  const nextSpace=q.value.indexOf(' ',caret);
  const end=nextSpace<0?q.value.length:nextSpace;
- const exclude=remote && q.value[start]==='-';
- const word=q.value.slice(start+Number(exclude),caret);
+ const tokenStart=q.value[start]==='-'?start+1:start;
+ const word=q.value.slice(tokenStart,caret);
  if(!word)return;
- acToken={start:start+Number(exclude),end};
+ const prefix=src==='danbo' && tokenStart===start && word.match(/^(artist|character|copyright):/);
+ acToken={start:tokenStart+(prefix?prefix[0].length:0),end};
  const request=acRequest;
  acTimer=setTimeout(async()=>{
   const params=new URLSearchParams({q:word,src});
@@ -996,12 +997,13 @@ q.addEventListener('input',()=>{
   if(request!==acRequest || !Array.isArray(items) || !items.length)return;
   acItems=items;
   ac.innerHTML=acItems.map((t,i)=>{
-   const detail=t.label?'':`<small>${t.fallback?'Danbooru · ':''}${esc(t.cat||t.category)} · ${(t.count||0).toLocaleString()}</small>`;
-   return `<div id="ac-tag-${i}" role="option" aria-selected="false" data-i="${i}"><span>${esc(t.label||t.name)}</span>${detail}</div>`;
+   const detail=t.label?'':`<small>${t.fallback?'Local · ':''}${esc(t.cat||t.category)} · ${(t.count||0).toLocaleString()}</small>`;
+   const alias=t.alias?esc(t.alias)+' → ':'';
+   return `<div id="ac-tag-${i}" role="option" aria-selected="false" data-i="${i}"><span>${alias}${esc(t.label||t.name)}</span>${detail}</div>`;
   }).join('');
   ac.style.display='block';
   q.setAttribute('aria-expanded','true');
- },remote?220:90);
+ },220);
 });
 ac.addEventListener('mousedown',e=>e.preventDefault());
 ac.addEventListener('click',e=>{const d=e.target.closest('div[data-i]');if(d)pick(+d.dataset.i)});

@@ -12,6 +12,7 @@ Feature set rebuilt from the owner's previous UI:
 import hashlib, json, os, random, re, sqlite3, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 import random as RND
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.client import HTTPException
 from contextlib import closing
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,6 +33,38 @@ UA = "danbo-local-index/1.0"
 _local = threading.local()
 
 CATNAME = {0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "meta"}
+
+
+def danbooru_suggest(word):
+    """Use Danbooru's ranking and canonical values for the local post search."""
+    category, separator, term = word.partition(":")
+    if not separator:
+        category, term = "", word
+    elif category not in CATNAME.values():
+        # Local search operators have their own syntax.
+        return []
+    if not term:
+        return []
+    query = urllib.parse.urlencode({
+        "search[query]": term, "search[type]": "tag_query", "limit": 20,
+    })
+    request = urllib.request.Request(
+        "https://danbooru.donmai.us/autocomplete.json?" + query,
+        headers={"User-Agent": UA})
+    with urllib.request.urlopen(request, timeout=4) as response:
+        items = json.load(response)
+    if not isinstance(items, list):
+        raise ValueError("Unexpected Danbooru autocomplete response")
+    suggestions = []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("value"), str):
+            raise ValueError("Invalid Danbooru autocomplete entry")
+        kind = CATNAME.get(item.get("category"))
+        if not kind or (category and kind != category):
+            continue
+        suggestions.append({"name": item["value"], "cat": kind,
+                            "count": item.get("post_count", 0), "alias": item.get("antecedent")})
+    return suggestions
 
 
 def db():
@@ -935,26 +968,19 @@ class H(BaseHTTPRequestHandler):
 
         if u.path == "/api/suggest":
             word = p.get("q", [""])[0]
-            remote = pick_source(p) == "rule34"
-            if remote:
-                try:
-                    suggestions = R34.suggest(word)
-                except (OSError, ValueError, R34.Rule34Error):
-                    # An upstream error can use the local dictionary. An empty
-                    # list is a valid Rule34 result and should stay empty.
-                    pass
-                else:
-                    return self._send(200, json.dumps(suggestions))
+            suggest = R34.suggest if pick_source(p) == "rule34" else danbooru_suggest
             try:
-                rows = S.suggest(db(), word)
-                suggestions = [{"name": name, "cat": CATNAME.get(category, "general"), "count": count}
+                suggestions = suggest(word)
+            except (OSError, HTTPException, ValueError, R34.Rule34Error):
+                # Fall back only on a service failure. A valid empty list is final.
+                try:
+                    rows = S.suggest(db(), word)
+                except sqlite3.Error:
+                    rows = []
+                suggestions = [{"name": name, "cat": CATNAME.get(category, "general"),
+                                "count": count, "fallback": True}
                                for name, category, count in rows]
-                if remote:
-                    for suggestion in suggestions:
-                        suggestion["fallback"] = True
-                return self._send(200, json.dumps(suggestions))
-            except Exception:
-                return self._send(200, "[]")
+            return self._send(200, json.dumps(suggestions))
         if u.path == "/img":
             _url = p.get("u", [""])[0]
             _kind = p.get("c", [""])[0]

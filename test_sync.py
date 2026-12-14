@@ -1,325 +1,396 @@
-#!/usr/bin/env python3
-"""Regression tests for sync.py against temporary databases built from the REAL
-production schema, including FTS triggers and indexes.
-
-Covers every defect reported in review:
-  1. HTTP 404 must not advance verification
-  2. a genuinely-missing id at the low end must not stall a range
-  3. status/dry-run must not create objects
-  4. absence must be revisitable (TTL basis)
-  5. failed runs exit nonzero
-  6. storage guard applies before planning/schema
-  7. growing remote ranges after an interruption
-  8. concurrent instances are prevented
-  9. inserted counts stay accurate with the production FTS triggers
- 10. rate limiting between requests
-"""
-import importlib
+"""Offline integration tests against the archive schema and HTTP boundary."""
+from contextlib import redirect_stdout, redirect_stderr
+import io
+import json
 import os
+from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import unittest
+from unittest.mock import patch
+import urllib.error
+from urllib.parse import parse_qs, urlsplit
 
-SCHEMA = "/srv/hermes-workspace/danbo/schema.sql"
-RESULTS = []
-
-
-def check(name, ok, detail=""):
-    RESULTS.append((name, ok, detail))
-    print(f"  {'PASS' if ok else 'FAIL'}  {name}  {detail}")
-
-
-def fresh_db():
-    """Temporary DB built from the production schema file."""
-    d = tempfile.mkdtemp()
-    p = os.path.join(d, "t.db")
-    c = sqlite3.connect(p)
-    c.executescript(open(SCHEMA).read())
-    c.commit()
-    c.close()
-    return p, d
+import sync as s
+import reconcile_counts
 
 
-def load_sync(path, lock):
-    os.environ["DANBO_DB"] = path
-    os.environ["DANBO_SYNC_LOCK"] = lock
-    os.environ["DANBO_SYNC_INTERVAL"] = "0"
-    if "sync" in sys.modules:
-        del sys.modules["sync"]
-    return importlib.import_module("sync")
+def post(i):
+    return dict(id=i, tag_string=f"tag_{i} common", created_at="2026-01-01T00:00:00Z",
+                score=5, file_ext="jpg", rating="g")
 
 
-def post(i, tags=None):
-    return {"id": i, "created_at": "2026-01-01T00:00:00-05:00",
-            "md5": f"m{i}", "file_ext": "jpg", "file_size": 1,
-            "image_width": 1, "image_height": 1, "rating": "s", "score": 1,
-            "fav_count": 0, "is_pending": False, "is_deleted": False,
-            "source": "", "tag_string": tags if tags else f"tag{i % 5} common"}
+class Response(io.BytesIO):
+    status = 200
+
+    def __init__(self, url, data):
+        super().__init__(data if isinstance(data, bytes) else json.dumps(data).encode())
+        self.url = url
+
+    def geturl(self):
+        return self.url
 
 
-class FakeGuard:
-    def __init__(self, refuse=False):
-        self.refuse = refuse
-        self.calls = 0
-
-    def require_safe(self, c):
-        self.calls += 1
-        if self.refuse:
-            raise RuntimeError("storage guard refusal")
+def http_error(url, code=404, body=None):
+    if body is None:
+        body = b'{"success":false,"error":"ActiveRecord::RecordNotFound"}'
+    return urllib.error.HTTPError(url, code, "fixture", {}, io.BytesIO(body))
 
 
-def install(S, scan=None, by_id=None, newest=1000, guard_refuse=False):
-    """Wire fakes into the module under test."""
-    S.scan_range = scan or (lambda lo, hi, sleep=0: ([], set(), True))
-    S.fetch_posts_by_id = by_id or (lambda ids, sleep=0: ([], list(ids)))
-    S.newest_id = lambda: newest
-    g = FakeGuard(guard_refuse)
-    S.guard = lambda: g
-    return g
+class SyncTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Path(tmp.name) / "fixture.db"
+        self.c = sqlite3.connect(self.db, isolation_level=None)
+        self.addCleanup(self.c.close)
+        self.c.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+        self.c.execute("CREATE TABLE favorites(post_id INTEGER PRIMARY KEY)")
+        self.start(patch.dict(os.environ, DANBO_SYNC_LOCK=str(self.db)+".lock"))
+        self.original_guard = s._require_guard
+        self.guard = self.start(patch.object(s, "_require_guard"))
+        self.http = self.start(patch("urllib.request.urlopen", side_effect=self.respond))
+        self.now = 100.0
+        self.start(patch("time.monotonic", side_effect=lambda: self.now))
+        self.start(patch("time.sleep", side_effect=self.sleep))
+        self.requests = []
+        self.top = 400
+        self.missing = set()
+        self.omitted = set()
+        self.client = s.Client()
+
+    def start(self, mock):
+        self.addCleanup(mock.stop)
+        return mock.start()
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def respond(self, req, timeout):
+        self.assertFalse(self.c.in_transaction, "network during write transaction")
+        url = req.full_url
+        self.requests.append((url, self.now))
+        parts = urlsplit(url)
+        self.assertEqual(parts.netloc, "danbooru.donmai.us")
+        params = parse_qs(parts.query)
+        if parts.path == "/posts.json":
+            tags = params["tags"][0]
+            if tags == "order:id_desc":
+                return Response(url, [{"id": self.top}])
+            lo, hi = map(int, tags.split()[0].removeprefix("id:").split(".."))
+            ids = [i for i in range(hi, lo-1, -1) if i not in self.missing | self.omitted]
+            return Response(url, [post(i) for i in ids[:int(params["limit"][0])]])
+        self.assertRegex(parts.path, r"^/posts/[0-9]+\.json$")
+        pid = int(parts.path.split("/")[-1].split(".")[0])
+        if pid in self.missing:
+            raise http_error(url)
+        return Response(url, post(pid))
+
+    def cli(self, *args):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            return s.main([*args, "--db", str(self.db)])
+
+    def scalar(self, sql):
+        return self.c.execute(sql).fetchone()[0]
+
+    def seed(self, high=400):
+        s.initialize(self.c)
+        s.plan_ranges(self.c, high, high)
+
+    def check_pending(self):
+        state = s.status(self.c)
+        self.assertEqual(state["verified_through"], 0)
+        self.assertEqual(state["unavailable"], 0)
+        self.assertEqual(state["done"], 0)
+        self.assertEqual(state["max_id"], 0)
+
+    def test_range_404_fails_closed_then_resumes(self):
+        self.seed()
+        self.http.side_effect = lambda req, timeout: (
+            self.respond(req, timeout) if "limit=1&" in req.full_url
+            else self.fail_request(req))
+        self.assertEqual(self.cli("run", "--apply"), 1)
+        self.check_pending()
+        self.assertEqual(s.status(self.c)["failed"], 1)
+        self.http.side_effect = self.respond
+        self.assertEqual(self.cli("run", "--apply"), 0)
+        self.assertEqual(s.status(self.c)["verified_through"], 400)
+
+    @staticmethod
+    def fail_request(req):
+        raise http_error(req.full_url)
+
+    def test_empty_page_and_highest_404_cannot_hide_other_posts(self):
+        self.seed()
+        self.missing = {400}
+        self.omitted = set(range(1, 400))
+        self.assertEqual(s.process_range(self.c, 1, 400, self.client), (399, 1))
+        self.assertEqual(len(self.requests), 401)
+        self.assertEqual(self.scalar("SELECT id FROM sync_absent"), 400)
+        self.assertEqual(self.scalar("SELECT count(*) FROM posts"), 399)
+
+    def test_genuinely_empty_range_requires_independent_confirmation(self):
+        self.seed(3)
+        self.missing = {1, 2, 3}
+        self.assertEqual(s.process_range(self.c, 1, 3, self.client), (0, 3))
+        self.assertEqual(len(self.requests), 4)
+
+    def test_missing_low_id_and_pagination(self):
+        self.seed()
+        self.missing = {1}
+        self.assertEqual(s.process_range(self.c, 1, 400, self.client), (399, 1))
+        self.assertEqual(self.scalar("SELECT id FROM sync_absent"), 1)
+        self.assertIn("id%3A1..200", self.requests[1][0])
+        self.assertEqual(s.status(self.c)["verified_through"], 400)
+
+    def test_individual_ambiguous_or_failed(self):
+        self.seed(1)
+        for failure in [http_error("mock", 403), http_error("mock", 404, b"html"),
+                        http_error("mock", 404, b'{"error":"gateway"}'),
+                        Response(s.API, {}), TimeoutError("offline")]:
+            with self.subTest(failure=failure):
+                self.http.side_effect = [Response("https://danbooru.donmai.us/posts.json?"
+                                                 f"limit=200&tags=id%3A1..1%20order%3Aid_desc&only={s.FIELDS}", []),
+                                         *([failure] * 5)]
+                with self.assertRaises(s.FetchError):
+                    s.process_range(self.c, 1, 1, self.client)
+                self.check_pending()
+
+    def test_invalid_payloads(self):
+        self.seed(3)
+        for payload in [None, {}, b'[{"id":', [post(3), None], [post(3), post(3)],
+                        [post(1), post(2)], [post(4)], [{"id": 3}], [post(True)]]:
+            with self.subTest(data=payload):
+                self.http.side_effect = lambda req, timeout: Response(req.full_url, payload)
+                with self.assertRaises(s.FetchError):
+                    s.process_range(self.c, 1, 3, self.client)
+                self.check_pending()
+
+    def test_wrong_id_or_null_in_probe(self):
+        self.seed(1)
+        for payload in [post(2), None]:
+            self.http.side_effect = lambda req, timeout: Response(
+                req.full_url, [] if "/posts.json?" in req.full_url else payload)
+            with self.assertRaises(s.FetchError):
+                s.process_range(self.c, 1, 1, self.client)
+            self.check_pending()
+
+    def test_interrupted_second_page_then_retry(self):
+        self.seed()
+        def interrupt(req, timeout):
+            if "1..200" in req.full_url:
+                raise TimeoutError("timeout")
+            return self.respond(req, timeout)
+        self.http.side_effect = interrupt
+        self.assertEqual(self.cli("run", "--apply"), 1)
+        self.check_pending()
+        self.http.side_effect = self.respond
+        self.assertEqual(self.cli("run", "--apply"), 0)
+        self.assertEqual(self.scalar("SELECT count(*) FROM posts"), 400)
+
+    def test_rollback_at_done_and_watermark(self):
+        self.seed(3)
+        self.missing = {2}
+        for target in ["UPDATE ON sync_ranges", "UPDATE ON sync_state"]:
+            self.c.execute(f"CREATE TRIGGER fail BEFORE {target} "
+                           "BEGIN SELECT RAISE(ABORT,'fixture'); END")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "fixture"):
+                s.process_range(self.c, 1, 3, self.client)
+            self.assertFalse(self.c.in_transaction)
+            self.check_pending()
+            for table in ("tags", "coverage", "posts_fts"):
+                self.assertEqual(self.scalar(f"SELECT count(*) FROM {table}"), 0)
+            self.c.execute("DROP TRIGGER fail")
+        self.assertEqual(s.process_range(self.c, 1, 3, self.client), (2, 1))
+
+    def test_fts_tags_favorites_counts_and_duplicate(self):
+        self.seed(50)
+        self.c.execute("INSERT INTO tags VALUES('common',4,900,0)")
+        self.c.execute("INSERT INTO favorites VALUES(25)")
+        self.c.execute("INSERT INTO coverage VALUES(1,888,1,1,0)")
+        self.assertEqual(s.process_range(self.c, 1, 50, self.client), (50, 0))
+        self.assertEqual(self.scalar("SELECT count(*) FROM posts_fts WHERE posts_fts MATCH '\"tag_25\"'"), 1)
+        self.assertEqual(self.scalar("SELECT post_id FROM favorites"), 25)
+        self.assertEqual(self.c.execute("SELECT fetched,last_id,complete FROM coverage").fetchone(),
+                         (50, 1, 1))
+        with s.transaction(self.c):
+            self.assertEqual(s.persist(self.c, {1: post(1)}, set(), 0), 0)
+        self.assertEqual(self.c.execute("SELECT category,post_count,local_count FROM tags "
+                                        "WHERE name='common'").fetchone(), (4, 900, 50))
+        self.assertEqual(self.scalar("SELECT count(*) FROM posts"), 50)
+
+    def test_recheck_expiry_recovery_and_failed_lookup(self):
+        self.seed(3)
+        self.missing = {1, 2}
+        s.process_range(self.c, 1, 3, self.client)
+        old = self.scalar("SELECT first_seen FROM sync_absent LIMIT 1")
+        self.missing = {2}
+        with patch("time.time", return_value=old+s.ABSENT_TTL-1):
+            self.assertEqual(s.recheck(self.c, self.client, 10), 0)
+        with patch("time.time", return_value=old+s.ABSENT_TTL):
+            self.http.side_effect = TimeoutError("offline")
+            with self.assertRaises(s.FetchError):
+                s.recheck(self.c, self.client, 10)
+            self.assertEqual(s.status(self.c)["due"], 2)
+            self.http.side_effect = self.respond
+            self.assertEqual(s.recheck(self.c, self.client, 10), 1)
+            self.assertEqual(s.status(self.c)["due"], 0)
+        self.assertEqual(self.c.execute("SELECT id,first_seen,basis FROM sync_absent").fetchone(),
+                         (2, old, "individual-404"))
+        self.assertEqual(self.scalar("SELECT local_count FROM tags WHERE name='common'"), 2)
+
+    def test_baseline_and_independent_history(self):
+        self.c.execute("INSERT INTO posts(id,tags,created_at) VALUES(5,'old',0)")
+        self.top = 7
+        self.assertEqual(self.cli("run", "--apply"), 1)
+        self.assertEqual(self.cli("init", "--apply"), 0)
+        self.assertEqual(s.status(self.c)["verified_through"], 0)
+        self.assertEqual(self.cli("run", "--apply"), 0)
+        self.assertEqual(self.cli("init", "--apply"), 0)
+        self.assertEqual(s.status(self.c)["baseline_id"], 5)
+        self.assertEqual(self.scalar("SELECT count(*) FROM posts"), 3)
+        self.assertEqual(self.cli("history", "--apply", "--chunk", "3"), 0)
+        self.assertEqual(s.status(self.c)["history_next"], 2)
+        self.assertEqual(s.status(self.c)["verified_through"], 7)
+        self.assertEqual(self.cli("history", "--apply"), 0)
+        self.assertEqual(self.scalar("SELECT count(*) FROM posts"), 7)
+        self.assertEqual(self.scalar("SELECT tags FROM posts WHERE id=5"), "old")
+        self.assertEqual(s.status(self.c)["history_next"], 0)
+
+    def test_growing_head_and_changed_chunk_size(self):
+        self.top = 500
+        self.assertEqual(self.cli("init", "--apply"), 0)
+        self.assertEqual(self.cli("run", "--apply", "--chunk", "200", "--max-ranges", "2"), 0)
+        self.assertEqual(s.status(self.c)["verified_through"], 400)
+        self.top = 900
+        self.assertEqual(self.cli("run", "--apply", "--chunk", "150"), 0)
+        self.assertEqual(self.scalar("SELECT count(*) FROM posts"), 900)
+        self.assertEqual(s.status(self.c)["verified_through"], 900)
+        self.assertEqual(self.scalar("SELECT sum(verified) FROM sync_ranges"), 900)
+        self.assertEqual(self.cli("run", "--apply"), 0)
+        self.assertEqual(self.scalar("SELECT local_count FROM tags WHERE name='common'"), 900)
+
+    def test_rate_limit_spans_newest_pages_probes_retries_and_ranges(self):
+        self.seed(250)
+        self.missing = {1}
+        def once(req, timeout):
+            if not self.requests:
+                self.requests.append((req.full_url, self.now))
+                raise http_error(req.full_url, 429)
+            return self.respond(req, timeout)
+        self.http.side_effect = once
+        self.assertEqual(self.cli("run", "--apply"), 0)
+        self.assertEqual(len(self.requests), 6)
+        for (_, start), (_, end) in zip(self.requests, self.requests[1:]):
+            self.assertGreaterEqual(end-start, 0.35-1e-8)
+
+    def test_dry_run_and_status(self):
+        before = self.scalar("SELECT count(*) FROM sqlite_master")
+        journal = self.scalar("PRAGMA journal_mode")
+        for cmd in ["init", "plan", "status", "run", "history"]:
+            self.assertEqual(self.cli(cmd), 0)
+            self.assertEqual(self.scalar("SELECT count(*) FROM sqlite_master"), before)
+            self.assertEqual(self.scalar("PRAGMA journal_mode"), journal)
+        self.assertFalse(self.http.called)
+        self.assertFalse(self.guard.called)
+
+    def test_guard_before_schema_and_after_network(self):
+        self.guard.side_effect = s.GuardError("paused")
+        self.assertEqual(self.cli("init", "--apply"), 3)
+        self.assertFalse(s.tables_present(self.c))
+        self.guard.side_effect = None
+        self.seed()
+        def refuse_after_request(c):
+            if self.requests:
+                raise s.GuardError("changed while fetching")
+        self.guard.side_effect = refuse_after_request
+        with self.assertRaises(s.GuardError):
+            s.process_range(self.c, 1, 400, self.client)
+        self.check_pending()
+
+    def test_lock_excludes_second_writer(self):
+        with s.acquire_lock(self.db):
+            self.assertEqual(self.cli("init", "--apply"), 4)
+        self.assertEqual(self.cli("init", "--apply"), 0)
+
+    def test_counter_repair_only_changes_counts(self):
+        self.c.execute("INSERT INTO coverage VALUES(1,123456,70,1,0)")
+        self.c.execute("INSERT INTO posts(id,tags,created_at) VALUES(70,'old',0)")
+        with patch("sync._require_guard", side_effect=s.GuardError("pause")):
+            with self.assertRaises(s.GuardError):
+                reconcile_counts.repair(self.c)
+        self.assertEqual(self.scalar("SELECT fetched FROM coverage"), 123456)
+        reconcile_counts.repair(self.c)
+        self.assertEqual(self.c.execute("SELECT fetched,last_id,complete FROM coverage").fetchone(),
+                         (1, 70, 1))
 
 
-# ============================================================ 1. HTTP 404
-print("\n[1] CRITICAL — HTTP 404 must never advance verification")
-db, d = fresh_db()
-S = load_sync(db, os.path.join(d, "l"))
-def boom(lo, hi, sleep=0):
-    raise S.FetchError("HTTP 404")
-g = install(S, scan=boom)
-c = S.connect(db)
-S.ensure_schema(c)
-c.execute("INSERT INTO sync_ranges (range_lo,range_hi,status,verified,unavailable,attempts,updated_at) VALUES (1,400,'pending',0,0,0,0)")
-c.commit()
-try:
-    S.run(c, chunk=400, sleep=0, log=lambda *a: None)
-    check("404 raised a failure", False)
-except S.SyncError as e:
-    mark = int(S.get_state(c, "verified_through", "0"))
-    absent = c.execute("SELECT count(*) FROM sync_absent").fetchone()[0]
-    st = c.execute("SELECT status FROM sync_ranges WHERE range_lo=1").fetchone()[0]
-    check("404 raised a failure", True, str(e)[:30])
-    check("watermark NOT advanced", mark == 0, mark)
-    check("nothing marked absent", absent == 0, absent)
-    check("range marked failed", st == "failed", st)
-check("no posts inserted", c.execute("SELECT count(*) FROM posts").fetchone()[0] == 0)
-c.close()
 
-# ================================================ 2. legitimate missing id
-print("\n[2] CRITICAL — a genuinely-missing LOW id must not stall the range")
-db, d = fresh_db()
-S = load_sync(db, os.path.join(d, "l"))
-# ids 2..400 exist over two pages; id 1 is genuinely gone
-def scan_2(lo, hi, sleep=0):
-    ids = [i for i in range(2, 401) if lo <= i <= hi]
-    return [post(i) for i in ids], set(ids), True
-g = install(S, scan=scan_2, by_id=lambda ids, sleep=0: ([], list(ids)))
-c = S.connect(db)
-S.ensure_schema(c)
-c.execute("INSERT INTO sync_ranges (range_lo,range_hi,status,verified,unavailable,attempts,updated_at) VALUES (1,400,'pending',0,0,0,0)")
-c.commit()
-r = S.process_range(c, 1, 400, sleep=0)
-stored = c.execute("SELECT count(*) FROM posts").fetchone()[0]
-absent = c.execute("SELECT id FROM sync_absent").fetchall()
-check("range completed (not stalled)", True)
-check("399 posts stored", stored == 399, stored)
-check("only id 1 marked absent", [a[0] for a in absent] == [1], absent)
-c.close()
+    def test_actual_process_exit_before_commit(self):
+        self.seed(2)
+        # Kill a child after all statements including progress, but before the
+        # driver's COMMIT. The next connection must see the original state.
+        program = """
+import os, sys, sync
+from test_sync import post
+sync._require_guard = lambda con: None
+class Fixture:
+    def scan(self, lo, hi):
+        return {1: post(1)}
+    def resolve(self, ids):
+        return {}, {2}
+c = sync.connect(sys.argv[1])
+def crash(sql):
+    if sql.strip() == 'COMMIT':
+        os._exit(77)
+c.set_trace_callback(crash)
+sync.process_range(c, 1, 2, Fixture())
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", program, str(self.db)],
+                                cwd=Path(__file__).parent, timeout=15)
+        self.assertEqual(result.returncode, 77)
+        self.check_pending()
+        self.assertEqual(s.status(self.c)["pending"], 1)
+        self.assertEqual(self.scalar("SELECT count(*) FROM tags"), 0)
+        self.assertEqual(s.process_range(self.c, 1, 2, self.client), (2, 0))
 
-# ============================================== 3. read-only status
-print("\n[3] status / dry-run must be strictly read-only")
-db, d = fresh_db()
-S = load_sync(db, os.path.join(d, "l"))
-c0 = sqlite3.connect(db)
-before = c0.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
-jm = c0.execute("PRAGMA journal_mode").fetchone()[0]
-c0.close()
-c = S.connect(db, want_write=False)
-S.status(c)
-c.close()
-c0 = sqlite3.connect(db)
-after = c0.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
-check("status creates no objects", after == before, f"{before} -> {after}")
-check("journal_mode unchanged by status", jm in ("wal", "delete"), jm)
-c0.close()
-# dry run through main()
-rc = S.main(["run", "--db", db])
-c0 = sqlite3.connect(db)
-after2 = c0.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
-check("dry run exit 0", rc == 0, rc)
-check("dry run creates no objects", after2 == before, f"{before} -> {after2}")
-c0.close()
+    def test_history_persists_cursor_only_after_complete_lookup(self):
+        self.c.execute("INSERT INTO posts(id,tags,created_at) VALUES(3,'old',0)")
+        s.initialize(self.c)
+        self.http.side_effect = TimeoutError("fixture")
+        self.assertEqual(self.cli("history", "--apply"), 1)
+        self.assertEqual(s.status(self.c)["history_next"], 3)
+        self.http.side_effect = self.respond
+        self.assertEqual(self.cli("history", "--apply"), 0)
+        self.assertEqual(self.scalar("SELECT count(*) FROM posts"), 3)
 
-# ============================================== 4. absence revisitable
-print("\n[4] absence is recorded with a revisitable basis, not permanent")
-db, d = fresh_db()
-S = load_sync(db, os.path.join(d, "l"))
-def scan_absent(lo, hi, sleep=0):
-    ids = [i for i in range(lo, hi + 1) if i != 50]
-    return [post(i) for i in ids], set(ids), True
-g = install(S, scan=scan_absent)
-c = S.connect(db)
-S.ensure_schema(c)
-c.execute("INSERT INTO sync_ranges (range_lo,range_hi,status,verified,unavailable,attempts,updated_at) VALUES (1,100,'pending',0,0,0,0)")
-c.commit()
-S.process_range(c, 1, 100, sleep=0)
-row = c.execute("SELECT id,first_seen,basis FROM sync_absent").fetchone()
-check("absent id recorded", row[0] == 50, row)
-check("absence has a timestamp", row[1] > 0, row[1])
-check("absence has a basis", row[2] == "api-omitted", row[2])
-check("TTL defined for recheck", S.ABSENT_TTL == 30 * 86400, S.ABSENT_TTL)
-c.close()
+    def test_new_posts_across_band_boundary(self):
+        self.c.execute("INSERT INTO posts(id,tags,created_at) VALUES(49999,'seed',0)")
+        self.top = 50001
+        s.initialize(self.c)
+        self.assertEqual(self.cli("run", "--apply"), 0)
+        self.assertEqual(self.c.execute(
+            "SELECT band_lo,fetched,last_id,complete FROM coverage ORDER BY band_lo").fetchall(),
+            [(1, 2, 49999, 0), (50001, 1, 50001, 0)])
 
-# ============================================== 5. nonzero exit on failure
-print("\n[5] a failed run returns a nonzero exit code")
-db, d = fresh_db()
-S = load_sync(db, os.path.join(d, "l"))
-def boom2(lo, hi, sleep=0):
-    raise S.FetchError("simulated")
-install(S, scan=boom2)
-rc = S.main(["run", "--db", db, "--apply", "--chunk", "100"])
-check("failure exit nonzero", rc != 0, rc)
+    def test_planned_range_cannot_skip_an_unfinished_predecessor(self):
+        s.initialize(self.c)
+        s.plan_ranges(self.c, 2, 4)
+        with self.assertRaisesRegex(s.SyncError, "Non-contiguous"):
+            s.process_range(self.c, 3, 4, self.client)
+        self.check_pending()
 
-print("\n[5b] guard refusal returns its own exit code")
-db, d = fresh_db()
-S = load_sync(db, os.path.join(d, "l"))
-install(S, scan=lambda lo, hi, sleep=0: ([post(lo)], {lo}, True), guard_refuse=True)
-rc = S.main(["run", "--db", db, "--apply", "--chunk", "100"])
-check("guard refusal exit 3", rc == 3, rc)
+    def test_production_guard_exception_maps_to_exit_three(self):
+        def refuse(c, path):
+            raise RuntimeError("pause")
+        import types
+        self.guard.side_effect = self.original_guard
+        with patch.dict(sys.modules, storageguard=types.SimpleNamespace(require_safe=refuse)):
+            self.assertEqual(self.cli("init", "--apply"), 3)
+        self.assertFalse(s.tables_present(self.c))
 
-# ============================================== 6. guard before mutation
-print("\n[6] storage guard runs before schema/planning mutations")
-db, d = fresh_db()
-S = load_sync(db, os.path.join(d, "l"))
-g = install(S, scan=lambda lo, hi, sleep=0: ([post(lo)], {lo}, True))
-c = S.connect(db)
-try:
-    S.run(c, chunk=100, sleep=0, log=lambda *a: None)
-    check("guard consulted", g.calls >= 1, g.calls)
-except Exception:
-    pass
-check("guard called before any sync table exists", g.calls >= 1, g.calls)
-c.close()
 
-# ============================================== 7. growing remote range
-print("\n[7] growing remote id range after an interruption")
-db, d = fresh_db()
-S = load_sync(db, os.path.join(d, "l"))
-remote = {"top": 500}
-def scan_grow(lo, hi, sleep=0):
-    top = min(hi, remote["top"])
-    ids = list(range(lo, top + 1))
-    return [post(i) for i in ids], set(ids), True
-g = install(S, scan=scan_grow, newest=500)
-c = S.connect(db)
-S.ensure_schema(c)
-S.plan_ranges(c, 200, top=500)
-# process first two ranges only
-S.run(c, chunk=200, max_ranges=2, sleep=0, log=lambda *a: None)
-mark1 = int(S.get_state(c, "verified_through"))
-# remote grows while we were away
-remote["top"] = 900
-S.newest_id = lambda: 900
-within, mark2 = S.plan_ranges(c, 200, top=900), None
-S.run(c, chunk=200, sleep=0, log=lambda *a: None)
-mark2 = int(S.get_state(c, "verified_through"))
-check("partial run stopped short", mark1 == 400, mark1)
-check("resumed and reached new top", mark2 == 900, mark2)
-n = c.execute("SELECT count(*) FROM posts").fetchone()[0]
-check("all 900 posts present, no gaps", n == 900, n)
-check("no duplicate primary keys", c.execute(
-    "SELECT count(*) FROM posts").fetchone()[0] == 900)
-c.close()
-
-# ============================================== 8. concurrency
-print("\n[8] concurrent synchronizers are prevented")
-db, d = fresh_db()
-S = load_sync(db, os.path.join(d, "l"))
-h1 = S.acquire_lock()
-try:
-    S.acquire_lock()
-    check("second instance blocked", False)
-except S.LockError:
-    check("second instance blocked", True)
-h1.close()
-h2 = S.acquire_lock()
-check("lock released after close", h2 is not None)
-h2.close()
-
-# ============================================== 9. FTS accuracy
-print("\n[9] inserted counts stay accurate with production FTS triggers")
-db, d = fresh_db()
-S = load_sync(db, os.path.join(d, "l"))
-def scan_fts(lo, hi, sleep=0):
-    ids = list(range(lo, hi + 1))
-    return [post(i, tags=f"rare_tag_{i} common") for i in ids], set(ids), True
-g = install(S, scan=scan_fts)
-c = S.connect(db)
-S.ensure_schema(c)
-c.execute("INSERT INTO sync_ranges (range_lo,range_hi,status,verified,unavailable,attempts,updated_at) VALUES (1,50,'pending',0,0,0,0)")
-c.commit()
-r = S.process_range(c, 1, 50, sleep=0)
-posts_n = c.execute("SELECT count(*) FROM posts").fetchone()[0]
-fts_n = c.execute("SELECT count(*) FROM posts_fts").fetchone()[0]
-hit = c.execute("SELECT count(*) FROM posts_fts WHERE posts_fts MATCH ?",
-                ('"rare_tag_25"',)).fetchone()[0]
-check("inserted count matches rows", r["inserted"] == posts_n == 50, r["inserted"])
-check("FTS index in sync with posts", fts_n == posts_n, f"{fts_n} vs {posts_n}")
-check("new post is searchable", hit == 1, hit)
-# re-run must not double-count or duplicate FTS entries
-c.execute("UPDATE sync_ranges SET status='pending'")
-c.commit()
-r2 = S.process_range(c, 1, 50, sleep=0)
-fts_n2 = c.execute("SELECT count(*) FROM posts_fts").fetchone()[0]
-check("re-run inserts nothing", r2["inserted"] == 0, r2["inserted"])
-check("FTS unchanged after re-run", fts_n2 == fts_n, f"{fts_n} -> {fts_n2}")
-c.close()
-
-# ============================================== 10. rate limiting
-print("\n[10] requests are rate limited")
-import time as _t
-db, d = fresh_db()
-S = load_sync(db, os.path.join(d, "l"))
-S.MIN_INTERVAL = 0.05
-calls = {"n": 0}
-def scanned_slow(lo, hi, sleep=0.05):
-    calls["n"] += 1
-    _t.sleep(sleep)
-    ids = list(range(lo, hi + 1))
-    return [post(i) for i in ids], set(ids), True
-g = install(S, scan=scanned_slow)
-c = S.connect(db)
-t0 = _t.time()
-S.ensure_schema(c)
-c.execute("INSERT INTO sync_ranges (range_lo,range_hi,status,verified,unavailable,attempts,updated_at) VALUES (1,100,'pending',0,0,0,0)")
-c.commit()
-S.process_range(c, 1, 100, sleep=0.05)
-elapsed = _t.time() - t0
-check("interval honoured between requests", elapsed >= 0.04, f"{elapsed:.3f}s")
-check("default interval is set", hasattr(S, "MIN_INTERVAL"), S.MIN_INTERVAL)
-c.close()
-
-# ============================================== 11. incomplete scan refused
-print("\n[11] an incomplete scan is refused, not credited as absence")
-db, d = fresh_db()
-S = load_sync(db, os.path.join(d, "l"))
-def partial(lo, hi, sleep=0):
-    ids = list(range(hi - 199, hi + 1))
-    return [post(i) for i in ids], set(ids), False   # not completed
-g = install(S, scan=partial, by_id=lambda ids, sleep=0: ([post(ids[0])], []))
-c = S.connect(db)
-S.ensure_schema(c)
-c.execute("INSERT INTO sync_ranges (range_lo,range_hi,status,verified,unavailable,attempts,updated_at) VALUES (1,400,'pending',0,0,0,0)")
-c.commit()
-try:
-    S.process_range(c, 1, 400, sleep=0)
-    check("incomplete scan rejected", False)
-except S.FetchError:
-    check("incomplete scan rejected", True)
-    check("nothing marked absent", c.execute(
-        "SELECT count(*) FROM sync_absent").fetchone()[0] == 0)
-    check("range still pending", c.execute(
-        "SELECT status FROM sync_ranges WHERE range_lo=1").fetchone()[0] == "pending")
-c.close()
-
-passed = sum(1 for _, ok, _ in RESULTS if ok)
-print(f"\n  {passed}/{len(RESULTS)} passed")
-sys.exit(0 if passed == len(RESULTS) else 1)
+if __name__ == "__main__":
+    unittest.main()

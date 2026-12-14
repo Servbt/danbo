@@ -34,12 +34,13 @@ Read-only unless --repair-counts is given.
 """
 import argparse
 import json
-import sqlite3
+from contextlib import closing, nullcontext
+import sync
 import sys
 import time
 
-DB = "/srv/hermes-workspace/danbo/danbooru.db"
-BAND = 50000
+DB = sync.DB
+BAND = sync.BAND
 
 
 def collect(con):
@@ -57,6 +58,23 @@ def collect(con):
     return out
 
 
+def repair(con):
+    # Recount inside the transaction rather than trusting an earlier report.
+    repaired = 0
+    for lo, in con.execute("SELECT band_lo FROM coverage").fetchall():
+        actual, previous = con.execute(
+            "SELECT (SELECT count(*) FROM posts WHERE id BETWEEN ? AND ?), fetched "
+            "FROM coverage WHERE band_lo=?", (lo, lo+BAND-1, lo)).fetchone()
+        if actual == previous:
+            continue
+        with sync.transaction(con):
+            con.execute("UPDATE coverage SET fetched=(SELECT count(*) FROM posts "
+                        "WHERE id BETWEEN ? AND ?), updated_at=? WHERE band_lo=?",
+                        (lo, lo+BAND-1, int(time.time()), lo))
+        repaired += 1
+    return repaired
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default=DB)
@@ -66,15 +84,16 @@ def main():
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
 
-    con = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True, timeout=60
-                          ) if not a.repair_counts else sqlite3.connect(
-                              a.db, timeout=60)
-    con.execute("PRAGMA busy_timeout=30000")
-    rows = collect(con)
+    if a.report and a.repair_counts:
+        ap.error("Choose either report or repair")
+    lock = sync.acquire_lock(a.db) if a.repair_counts else nullcontext()
+    with lock, closing(sync.connect(a.db, want_write=a.repair_counts)) as con:
+        repaired = repair(con) if a.repair_counts else 0
+        rows = collect(con)
     drift = [r for r in rows if r["drift"]]
 
     if a.json:
-        print(json.dumps({"bands": len(rows), "drift": drift}, indent=2))
+        print(json.dumps({"repaired": repaired, "bands": len(rows), "drift": drift}, indent=2))
     else:
         print(f"  bands            : {len(rows):,}")
         print(f"  bands with drift : {len(drift):,}")
@@ -93,24 +112,9 @@ def main():
             for r in suspect:
                 print(f"    lo={r['band_lo']:>10,} drift={r['drift']:+,}")
 
-    if not a.repair_counts:
-        print("\n  report only — nothing written")
-        con.close()
-        return 0
-
-    now = int(time.time())
-    with con:
-        for r in drift:
-            # Counter correction ONLY. `complete` and `last_id` are left alone:
-            # a wrong count does not, by itself, prove the band was misverified,
-            # and resetting it would discard a genuine verification.
-            con.execute("UPDATE coverage SET fetched=?, updated_at=? "
-                        "WHERE band_lo=?", (r["actual"], now, r["band_lo"]))
-    after = collect(con)
-    still = [r for r in after if r["drift"]]
-    print(f"\n  repaired {len(drift)} counter(s); remaining drift: {len(still)}")
-    con.close()
-    return 0
+    if a.repair_counts and not a.json:
+        print(f"  repaired {repaired} counter(s); remaining drift: {len(drift)}")
+    return int(a.repair_counts and bool(drift))
 
 
 if __name__ == "__main__":

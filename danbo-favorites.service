@@ -1,0 +1,25 @@
+[Unit]
+Description=Danbo favorite original preservation
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hermes
+WorkingDirectory=/srv/hermes-workspace/danbo
+Environment=LD_LIBRARY_PATH=/opt/danbo-runtime/sqlite-3541/lib
+Environment=DANBO_DB=/srv/hermes-workspace/danbo/danbooru.db
+ExecStart=/usr/bin/python3 -B -u /srv/hermes-workspace/danbo/favorite_store.py
+Restart=on-failure
+RestartSec=20
+UMask=0077
+Nice=10
+MemoryMax=700M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/srv/hermes-workspace/danbo/favorite-media /srv/hermes-workspace/danbo/media /srv/hermes-workspace/danbo-branchtest/media
+
+[Install]
+WantedBy=multi-user.target

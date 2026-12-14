@@ -9,7 +9,7 @@ Feature set rebuilt from the owner's previous UI:
   * top-scored default (the old build shipped newest, which looked wrong)
   * images go through /img so the ?k= token actually gates them
 """
-import hashlib, json, os, random, re, sqlite3, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import hashlib, json, os, random, re, sqlite3, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 import random as RND
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.client import HTTPException
@@ -1239,39 +1239,34 @@ class H(BaseHTTPRequestHandler):
         it cannot be produced, so the caller can fall back to the original.
         """
         try:
-            key = hashlib.sha1((str(archived) if archived else url).encode("utf-8")).hexdigest()
-            out_dir = os.path.join(MC.MEDIA, "ugoira")
-            out_path = os.path.join(out_dir, key + ".mp4")
-            if not (os.path.exists(out_path) and os.path.getsize(out_path) > 0):
-                src_path = str(archived) if archived else os.path.join(out_dir, key + ".webm")
-                os.makedirs(out_dir, exist_ok=True)
-                # fetch the source once
-                if not (os.path.exists(src_path) and os.path.getsize(src_path) > 0):
+            stem = hashlib.sha256((str(archived) if archived else url).encode()).hexdigest()[:32]
+            key = "ugoira-" + stem
+            cached = MC.local_path(key, "ugoira")
+            if cached:
+                return self._serve_file(cached, rng, "video/mp4")
+            with tempfile.TemporaryDirectory() as work:
+                src_path = str(archived) if archived else os.path.join(work, "source.webm")
+                if not archived:
                     req = urllib.request.Request(url, headers={"User-Agent": UA})
-                    with urllib.request.urlopen(req, timeout=120) as r, \
-                            open(src_path + ".part", "wb") as f:
+                    with urllib.request.urlopen(req, timeout=120) as r, open(src_path, "wb") as f:
                         f.write(r.read())
-                    os.replace(src_path + ".part", src_path)
-                # transcode next to it, then rename so a half-written file is
-                # never served
-                tmp = out_path + ".part"
+                tmp = os.path.join(work, "converted.mp4")
                 cmd = [FFMPEG, "-y", "-loglevel", "error", "-i", src_path,
                        # UGOIRA-EVEN-DIMS: H.264 requires even dimensions and some
                        # ugoira are 700x525, which fails to encode at all.
                        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
                        "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.1",
                        "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an",
-                       # the .part suffix hides the container, so name the muxer
                        "-f", "mp4", tmp]
                 subprocess.run(cmd, check=True, timeout=180,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                os.replace(tmp, out_path)
-                try:
-                    if not archived:
-                        os.remove(src_path)   # the webm is no longer needed
-                except OSError:
-                    pass
-            return self._serve_file(out_path, rng, "video/mp4")
+                if os.path.getsize(tmp) <= min(MC.MAX_ORIGINAL, MC.CACHE_CAP):
+                    try:
+                        with open(tmp, "rb") as f:
+                            MC.store(key, "ugoira", stem, "mp4", f.read(), "video/mp4")
+                    except (OSError, sqlite3.Error):
+                        pass
+                return self._serve_file(tmp, rng, "video/mp4")
         except Exception as e:
             # surface the reason once, rather than silently falling back forever
             print(f"ugoira transcode failed for {post_id}: {e}", flush=True)

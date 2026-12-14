@@ -1,14 +1,9 @@
--- Media cache + viewing history + favourite preservation.
---
--- Why: the archive stores metadata only; every thumb/sample/original is fetched
--- live from cdn.donmai.us. When Danbooru deletes a post those URLs 404 and the
--- media is gone forever. Caching on view keeps a copy of anything actually
--- looked at, and favourites get kept at the highest quality we can.
+-- Temporary browsing cache, viewing history and legacy favorite snapshots.
 
 -- One row per cached file. A post can have several (thumb + sample + original).
 CREATE TABLE IF NOT EXISTS media_cache (
   post_id    INTEGER NOT NULL,
-  kind       TEXT NOT NULL,          -- 'thumb' | 'thumb720' | 'sample' | 'original'
+  kind       TEXT NOT NULL,          -- 'thumb' | 'thumb720' | 'sample' | 'original' | 'ugoira'
   path       TEXT NOT NULL,          -- relative to the media dir
   bytes      INTEGER NOT NULL,
   mime       TEXT,
@@ -17,6 +12,8 @@ CREATE TABLE IF NOT EXISTS media_cache (
   PRIMARY KEY (post_id, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_cache_post ON media_cache(post_id);
+CREATE INDEX IF NOT EXISTS idx_cache_path ON media_cache(path);
+CREATE INDEX IF NOT EXISTS idx_cache_fifo ON media_cache(created_at);
 
 -- Viewing history: what was opened, when, and how many times.
 CREATE TABLE IF NOT EXISTS view_history (

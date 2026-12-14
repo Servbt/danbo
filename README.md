@@ -168,28 +168,16 @@ answered 404 for every thumbnail. Always `'/img?u=' + encodeURIComponent(url) + 
 
 ## Media cache, history, favourite preservation
 
-The archive stores **metadata only**; every thumb/sample/original is fetched live
-from `cdn.donmai.us`. When a post is deleted upstream those URLs 404 and the
-media is gone. Three things close that gap (`mediacache.py`, `cache.sql`):
+Both servers use the same temporary `media/` directory beside `DANBO_DB`.
+The cache includes thumbnails, samples, viewed originals and converted MP4s.
+The shared budget is 2 GiB by default (`DANBO_CACHE_CAP` in bytes).
+Oldest entries are removed first. If protected files leave too little room,
+new media is served without keeping a copy. Preview with `/api/cache/evict?dry=1`.
 
-**Cache on view.** Anything opened is copied to `media/<kind>/<xx>/<yy>/<md5>.<ext>`.
-First view serves from the CDN and copies in a background thread; later views
-serve from disk. Never blocks a response. Verified by requesting a deliberately
-dead CDN URL for a cached post and getting back the stored bytes, hash-identical.
-
-**Viewing history.** `view_history` records first/last seen and a view count;
-surfaced in the bottom-nav History tab, newest first.
-
-**Favourite preservation.** Favouriting immediately stores the **original**
-(highest quality) plus a JSON payload snapshot in `preserved_favorites`. If the
-CDN later 404s/410s that post, `_proxy` serves our copy instead — a deleted
-favourite keeps displaying. Responses carry `X-Danbo-Cache: hit` so this is
-observable rather than assumed.
-
-**Eviction is FIFO, not LRU** (owner's choice): oldest-cached first, capped at
-`DANBO_CACHE_CAP` (default 8 GB). `POST /api/cache/evict?dry=1` previews it.
-**Preserved favourites are exempt** — never evict the copy that favouriting
-exists to guarantee.
+The favorites worker saves Danbooru and Rule34 originals separately under
+`favorite-media/`. Only entries marked saved have a confirmed local original.
+Cache eviction leaves this archive and viewing history alone. A cached favorite
+stays protected until its archived original is available.
 
 **Never fabricate media.** A dead URL for a post we have nothing cached for
 returns 404. Only a preserved favourite may fall back to a local copy.

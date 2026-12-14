@@ -1,25 +1,22 @@
 #!/usr/bin/env python3
-"""Local media cache + view history + favourite preservation.
+"""Shared, bounded browsing cache and view history.
 
-The archive holds metadata only, so every image/video is fetched live from
-cdn.donmai.us. If Danbooru deletes a post those URLs die and the media is gone.
-This keeps a copy of anything actually viewed, keeps favourites at the best
-quality available, and records viewing history.
-
-Design notes:
-  * Files live under media/<kind>/<xx>/<yy>/<md5>.<ext> so the directory tree
-    never grows into one giant folder.
-  * Cache-on-view never blocks the response: if the file is missing it is
-    fetched in the background and the user is served straight from the CDN.
-  * Favourites are preserved even if the post row is pruned: the payload is
-    snapshotted into preserved_favorites.
-  * Nothing here ever deletes a favourite or a follow.
+The favorites worker keeps permanent originals separately in favorite-media.
+Keep cache-only favorites protected until the worker has a durable original.
 """
+from contextlib import closing
+from pathlib import Path
+import re
+import tempfile
+
+import favorite_store as FS
 import hashlib, json, os, sqlite3, threading, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MEDIA = os.environ.get("DANBO_MEDIA", os.path.join(HERE, "media"))
 DB = os.environ.get("DANBO_DB", os.path.join(HERE, "danbooru.db"))
+MEDIA = os.environ.get("DANBO_MEDIA", os.path.join(os.path.dirname(os.path.realpath(DB)), "media"))
+CACHE_CAP = int(os.environ.get("DANBO_CACHE_CAP", 2 * 1024**3))
+KINDS = {"thumb", "thumb720", "sample", "original"}
 UA = "danbo-local-index/1.0"
 MAX_ORIGINAL = 120 * 1024 * 1024      # don't hoard huge videos on a view
 _inflight = set()
@@ -35,12 +32,23 @@ def _con():
 def init():
     os.makedirs(MEDIA, exist_ok=True)
     c = _con()
-    c.executescript(open(os.path.join(HERE, "cache.sql")).read())
+    c.executescript(Path(HERE, "cache.sql").read_text(encoding="utf8"))
     c.close()
 
 
 def _rel_path(kind, md5, ext):
     return os.path.join(kind, md5[0:2], md5[2:4], f"{md5}.{ext.lstrip('.')}")
+
+
+def _cache_path(rel):
+    root = Path(MEDIA).absolute()
+    path = root / rel
+    if (root.resolve() != root or path.resolve() != path or
+            not path.is_relative_to(root) or path.is_relative_to(FS.ROOT) or
+            not re.fullmatch(r"(thumb720|thumb|sample|original|ugoira)/[a-f0-9]{2}/[a-f0-9]{2}/[a-f0-9]{32}[.][a-zA-Z0-9]{1,10}",
+                             Path(rel).as_posix())):
+        raise ValueError("invalid cache path")
+    return path
 
 
 def local_path(post_id, kind, fallback_kinds=None):
@@ -51,20 +59,17 @@ def local_path(post_id, kind, fallback_kinds=None):
     """
     kinds = [kind] + [k for k in (fallback_kinds or []) if k != kind]
     try:
-        c = _con()
-        for k in kinds:
-            r = c.execute("SELECT path FROM media_cache WHERE post_id=? AND kind=?",
-                          (post_id, k)).fetchone()
-            if not r:
-                continue
-            p = os.path.join(MEDIA, r[0])
-            if os.path.exists(p) and os.path.getsize(p) > 0:
-                c.close()
-                return p
-        c.close()
-        return None
-    except Exception:
-        return None
+        with closing(_con()) as c:
+            for k in kinds:
+                r = c.execute("SELECT path FROM media_cache WHERE post_id=? AND kind=?",
+                              (post_id, k)).fetchone()
+                if r:
+                    path = _cache_path(r[0])
+                    if path.is_file() and path.stat().st_size > 0:
+                        return str(path)
+    except (ValueError, OSError, sqlite3.Error):
+        pass
+    return None
 
 
 def best_for(post_id):
@@ -86,6 +91,8 @@ def is_preserved(post_id):
 
 def fetch_to_cache(post_id, kind, url, mime_hint=""):
     """Download url and record it. Returns (ok, bytes)."""
+    if kind not in KINDS:
+        return False, 0
     key = (post_id, kind)
     with _lock:
         if key in _inflight:
@@ -99,30 +106,12 @@ def fetch_to_cache(post_id, kind, url, mime_hint=""):
             data = r.read(MAX_ORIGINAL + 1)
         if not data or len(data) > MAX_ORIGINAL:
             return False, 0
-        md5 = hashlib.md5(url.encode()).hexdigest() if "md5=" not in url else url.split("md5=")[1]
-        # derive a stable name from the url's own md5 when present
-        import re
         m = re.search(r"([0-9a-f]{32})", url)
         stem = m.group(1) if m else hashlib.sha256(url.encode()).hexdigest()[:32]
         ext = os.path.splitext(url.split("?")[0])[1] or ".bin"
-        rel = _rel_path(kind, stem, ext[1:])
-        dest = os.path.join(MEDIA, rel)
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        tmp = dest + ".part"
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.replace(tmp, dest)
-        sha = hashlib.sha256(data).hexdigest()
-        c = _con()
-        c.execute("INSERT INTO media_cache(post_id,kind,path,bytes,mime,sha256,created_at) "
-                  "VALUES (?,?,?,?,?,?,?) ON CONFLICT(post_id,kind) DO UPDATE SET "
-                  "path=excluded.path, bytes=excluded.bytes, mime=excluded.mime, "
-                  "sha256=excluded.sha256, created_at=excluded.created_at",
-                  (post_id, kind, rel, len(data), ctype, sha, int(time.time())))
-        c.commit()
-        c.close()
-        evict_if_needed()
-        return True, len(data)
+        if store(post_id, kind, stem, ext, data, ctype):
+            return True, len(data)
+        return False, 0
     except Exception:
         return False, 0
     finally:
@@ -218,65 +207,82 @@ def cache_stats():
     except Exception:
         return {"files": 0, "bytes": 0, "preserved_favorites": 0, "preserved_complete": 0, "history": 0}
 
-# ------------------------------------------------------------------ eviction
-# First-in-first-out by the time the file was cached, capped by total bytes.
-# Deliberate policy: FIFO, not LRU (the owner asked for first-in-last-out), so
-# old rows go before recent ones regardless of how often they're re-read.
-# EXEMPTIONS: a preserved favourite is never evicted — that copy is the whole
-# point of favouriting, and losing it silently would be a data loss.
-CACHE_CAP = int(os.environ.get("DANBO_CACHE_CAP", str(8 * 1024 ** 3)))  # 8 GB
 
-
-def evict(cap=None, dry_run=False):
-    cap = cap or CACHE_CAP
-    out = {"removed": 0, "bytes": 0, "total_before": 0, "total_after": 0, "cap": cap}
-    try:
-        c = _con()
-        total = c.execute("SELECT coalesce(sum(bytes),0) FROM media_cache").fetchone()[0]
-        out["total_before"] = total
-        if total <= cap:
-            out["total_after"] = total
-            c.close()
-            return out
-        # oldest first, skipping anything belonging to a preserved favourite
-        rows = c.execute(
-            "SELECT m.post_id, m.kind, m.path, m.bytes FROM media_cache m "
-            "LEFT JOIN preserved_favorites p ON p.post_id = m.post_id "
-            "WHERE p.post_id IS NULL "
-            "ORDER BY m.created_at ASC, m.post_id ASC").fetchall()
-        freed = 0
-        for post_id, kind, rel, nbytes in rows:
-            if total - freed <= cap:
-                break
-            p = os.path.join(MEDIA, rel)
-            if not dry_run:
+def _trim(c, cap, dry_run=False):
+    total = c.execute("SELECT coalesce(sum(bytes),0) FROM media_cache").fetchone()[0]
+    out = dict(removed=0, bytes=0, total_before=total, total_after=total, cap=cap)
+    if total <= cap:
+        return out
+    rows = c.execute("""
+        SELECT m.post_id,m.kind,m.path,m.bytes,
+               (p.post_id IS NOT NULL OR f.post_id IS NOT NULL)
+        FROM media_cache m
+        LEFT JOIN preserved_favorites p ON p.post_id=m.post_id
+        LEFT JOIN favorites f ON f.post_id=m.post_id
+        ORDER BY m.created_at,m.rowid""")
+    for pid, kind, rel, size, favorite in rows:
+        if out["total_after"] <= cap:
+            break
+        if favorite and kind != "ugoira" and not FS.local(pid, "original"):
+            continue
+        path = _cache_path(rel)
+        if not dry_run:
+            other = c.execute("SELECT 1 FROM media_cache WHERE path=? AND "
+                              "(post_id!=? OR kind!=?) LIMIT 1", (rel, pid, kind)).fetchone()
+            if not other:
                 try:
-                    os.remove(p)
-                except FileNotFoundError:
-                    pass
+                    path.unlink(missing_ok=True)
                 except OSError:
                     continue
-                c.execute("DELETE FROM media_cache WHERE post_id=? AND kind=?", (post_id, kind))
-            freed += nbytes
-            out["removed"] += 1
-        if not dry_run:
-            c.commit()
-        out["bytes"] = freed
-        out["total_after"] = total - freed
-        c.close()
-    except Exception as e:
-        out["error"] = str(e)
+            c.execute("DELETE FROM media_cache WHERE post_id=? AND kind=?", (pid, kind))
+        out["removed"] += 1
+        out["bytes"] += size
+        out["total_after"] -= size
     return out
 
 
-def evict_if_needed():
-    """Called after a cache write; cheap no-op while under the cap."""
+def store(post_id, kind, stem, ext, data, mime):
+    """Serialize admission and FIFO eviction across both servers sharing the DB."""
+    if not data or len(data) > min(MAX_ORIGINAL, CACHE_CAP):
+        return False
+    rel = _rel_path(kind, stem, ext)
+    dest = _cache_path(rel)
+    sha = hashlib.sha256(data).hexdigest()
+    with closing(_con()) as c, c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT path FROM media_cache WHERE post_id=? AND kind=?",
+                        (post_id, kind)).fetchone()
+        if row and _cache_path(row[0]).is_file():
+            return True
+        if c.execute("SELECT 1 FROM media_cache WHERE path=? LIMIT 1", (rel,)).fetchone() and dest.exists():
+            return False
+        c.execute("DELETE FROM media_cache WHERE post_id=? AND kind=?", (post_id, kind))
+        budget = CACHE_CAP - len(data)
+        if _trim(c, budget)["total_after"] > budget:
+            return False
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        c.execute("INSERT INTO media_cache(post_id,kind,path,bytes,mime,sha256,created_at) "
+                  "VALUES (?,?,?,?,?,?,?)", (post_id, kind, rel, len(data), mime, sha, int(time.time())))
+        tmp = tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".part", delete=False)
+        try:
+            with tmp:
+                tmp.write(data)
+            os.replace(tmp.name, dest)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+        try:
+            c.commit()
+        except sqlite3.Error:
+            dest.unlink(missing_ok=True)
+            raise
+        return True
+
+
+def evict(cap=None, dry_run=False):
+    cap = CACHE_CAP if cap is None else cap
     try:
-        c = _con()
-        total = c.execute("SELECT coalesce(sum(bytes),0) FROM media_cache").fetchone()[0]
-        c.close()
-        if total > CACHE_CAP:
-            return evict()
-    except Exception:
-        pass
-    return None
+        with closing(_con()) as c, c:
+            c.execute("BEGIN" if dry_run else "BEGIN IMMEDIATE")
+            return _trim(c, cap, dry_run)
+    except Exception as e:
+        return {"cap": cap, "error": str(e)}

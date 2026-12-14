@@ -56,6 +56,13 @@ def available(name, size):
         return False
 
 
+def running():
+    try:
+        return time.time() - (ROOT/"heartbeat").stat().st_mtime < 90
+    except OSError:
+        return False
+
+
 def statuses(ids):
     ids = [str(i) for i in ids if UID.fullmatch(str(i))][:250]
     if not ids or not INDEX.is_file():
@@ -69,6 +76,10 @@ def statuses(ids):
                 if state == "saved" and not available(name, size):
                     state = "queued"
                 result[uid] = state
+            if not running():
+                for uid, state in result.items():
+                    if state != "saved":
+                        result[uid] = "offline"
             return result
     except sqlite3.Error:
         return {}
@@ -277,7 +288,12 @@ def save(uid, entry):
             link = dest.with_suffix(".link")
             try:
                 link.unlink(missing_ok=True)
-                os.link(cached, link)
+                try:
+                    os.link(cached, link)
+                except OSError:
+                    # Systemd bind mounts can prevent cross-directory links.
+                    room(cached.stat().st_size)
+                    shutil.copyfile(cached, link)
                 sha = checksum(link, digest, size)
                 if sha:
                     link.replace(dest)
@@ -345,6 +361,7 @@ def worker(c):
                     del active[uid]
             if time.monotonic() >= refresh_at:
                 items = refresh(c)
+                (ROOT/"heartbeat").touch()
                 due = c.execute("SELECT uid FROM archive WHERE state!='saved' AND retry<=?",
                                 (int(time.time()),))
                 pending = sorted((uid for uid, in due if uid in items and uid not in active),

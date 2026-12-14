@@ -24,6 +24,7 @@ import rule34 as R34
 import r34tagcache as TC
 import recommend as R
 import mediacache as MC
+import favorite_store as FS
 
 DB = os.environ.get("DANBO_DB", os.path.join(HERE, "danbooru.db"))
 TOKEN = os.environ.get("DANBO_TOKEN", "")
@@ -213,6 +214,10 @@ def pixiv_artwork_url(src):
 def post_payload(con, r, favs, big=False, follows=None):
     """One post's full payload, including per-tag categories and all URLs."""
     ur = S.urls(r[2], r[3], r[5], r[6]) or {}
+    if not ur and r[0] in favs and FS.local(str(r[0]), "original"):
+        # A formerly missing MD5 may have been recovered by the worker.
+        ur = {"original": "saved", "thumb720": "saved", "thumb360": "saved",
+              "sample": "saved.webm" if r[3] == "zip" else "saved"}
     tags = (r[11] or "").split()
     cats = tag_cats(con, tags)
     fset = follows if follows is not None else set()
@@ -424,6 +429,9 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(STATS))
 
         # ---- favourites ----
+        if u.path == "/api/favorite-status":
+            ids = p.get("ids", [""])[0].split(",")
+            return self._send(200, json.dumps(FS.statuses(ids)))
         if u.path == "/api/fav":
             try:
                 raw_id = p.get("id", ["0"])[0]
@@ -463,7 +471,7 @@ class H(BaseHTTPRequestHandler):
                 STATS["favs"] = n
                 # Preserving a favourite is the durable copy: grab the best
                 # quality media now so it survives the post being deleted.
-                if on:
+                if on and not FS.INDEX.exists():
                     try:
                         r = db().execute(f"SELECT {S.COLS} FROM posts p WHERE p.id=?",
                                          (pid,)).fetchone()
@@ -986,6 +994,16 @@ class H(BaseHTTPRequestHandler):
             _url = p.get("u", [""])[0]
             _kind = p.get("c", [""])[0]
             _pid = p.get("id", [""])[0]
+            saved = FS.local(_pid, _kind)
+            if saved:
+                path, mime = saved
+                if mime == "video/webm" and _kind == "sample":
+                    if self._ugoira_mp4(_pid, _url, self.headers.get("Range"), path):
+                        return
+                if self._serve_file(path, self.headers.get("Range"), mime):
+                    return
+            if _url in ("saved", "saved.webm"):
+                return self._send(404, b"", "text/plain")
             # UGOIRA-IMG-HOOK: a ugoira's playable source is VP9 webm, which iOS
             # will not play reliably. Serve an H.264 copy instead; fall through to
             # the normal proxy if conversion is not possible.
@@ -1213,7 +1231,7 @@ class H(BaseHTTPRequestHandler):
                           {"Accept-Ranges": "bytes", "X-Danbo-Cache": "hit"},
                           cache="public, max-age=86400")
 
-    def _ugoira_mp4(self, post_id, url, rng=None):
+    def _ugoira_mp4(self, post_id, url, rng=None, archived=None):
         """Serve an H.264 copy of a ugoira webm, transcoding once and caching.
 
         UGOIRA-TRANSCODE: Danbooru compiles ugoira to VP9 webm, which iOS handles
@@ -1221,11 +1239,11 @@ class H(BaseHTTPRequestHandler):
         it cannot be produced, so the caller can fall back to the original.
         """
         try:
-            key = hashlib.sha1(url.encode("utf-8")).hexdigest()
+            key = hashlib.sha1((str(archived) if archived else url).encode("utf-8")).hexdigest()
             out_dir = os.path.join(MC.MEDIA, "ugoira")
             out_path = os.path.join(out_dir, key + ".mp4")
             if not (os.path.exists(out_path) and os.path.getsize(out_path) > 0):
-                src_path = os.path.join(out_dir, key + ".webm")
+                src_path = str(archived) if archived else os.path.join(out_dir, key + ".webm")
                 os.makedirs(out_dir, exist_ok=True)
                 # fetch the source once
                 if not (os.path.exists(src_path) and os.path.getsize(src_path) > 0):
@@ -1249,7 +1267,8 @@ class H(BaseHTTPRequestHandler):
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 os.replace(tmp, out_path)
                 try:
-                    os.remove(src_path)   # the webm is no longer needed
+                    if not archived:
+                        os.remove(src_path)   # the webm is no longer needed
                 except OSError:
                     pass
             return self._serve_file(out_path, rng, "video/mp4")
@@ -1280,10 +1299,13 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(length))
             self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Cache-Control", "public, max-age=86400")
+            self.send_header("Cache-Control", "private, max-age=86400")
+            self.send_header("X-Content-Type-Options", "nosniff")
             if code == 206:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             self.end_headers()
+            if self.command == "HEAD":
+                return True
             with open(path, "rb") as f:
                 f.seek(start)
                 remaining = length

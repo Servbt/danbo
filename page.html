@@ -243,6 +243,13 @@ img.viewer-preview{width:100%;height:100%}
  color:var(--v-ink);overflow-wrap:anywhere}
 #vbyline{margin:9px 0 0;color:var(--v-muted);font-size:.9rem;overflow-wrap:anywhere}
 #vbyline:empty{display:none}
+.save-badge:empty,#vsave:empty{display:none}
+.save-badge{position:absolute;top:7px;right:7px;background:#121820de;color:white;
+ border-radius:4px;padding:4px 7px;font:600 10px/1.25 var(--mono);pointer-events:none}
+.save-badge[data-state="saved"]{color:#adf3ce}
+#vsave{color:var(--v-muted);font-size:13px;margin:8px 0 0}
+#vsave[data-state="saved"]{color:var(--v-accent)}
+[data-state="saved"]::before{content:"\2713  "}
 /* INFO-COLLAPSE: a quiet disclosure control, not a button competing with the
    title. The marker is replaced with a caret that rotates on open. */
 #infodetails{margin-top:10px;border-top:1px solid var(--v-line);padding-top:10px}
@@ -589,6 +596,7 @@ body[data-src-theme="rule34"]{
    <aside class="vinfo" aria-labelledby="vtitle">
     <p class="vsource" id="vsource"></p>
     <h2 id="vtitle"></h2>
+    <p id="vsave" role="status"></p>
     <!-- INFO-COLLAPSE: everything below the title folds away by default, so the
          source label and post title stay visible but the page is not swallowed
          by facts, links and tags. -->
@@ -874,6 +882,7 @@ function card(p,openPost,historyDetail){
    <span class="card-media"><img loading="lazy" decoding="async" data-gif="${ext==='gif'?1:0}"
     data-anim="${ext==='gif'?esc(imgUrl(p.original||p.sample,p.id,'original')):''}"
     alt="">
+    <span class="save-badge"></span>
     ${marker?'<span class="media-badge">'+marker+'</span>':''}</span>
    <span class="card-caption"><span class="card-title">${esc(title)}</span>
     <span class="card-meta">${esc(parts.join(' · '))}</span></span>
@@ -883,6 +892,7 @@ function card(p,openPost,historyDetail){
     <svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><use href="#gallery-heart"/></svg>
   </button>`;
  loadPreview(item.querySelector('img'),p);
+ watchSave(item.querySelector('.save-badge'),p.id,saved);
  /* FOLLOW-CTX-FALLBACK: the fallback called openView(p.id) with no context, so
     openView searched the home `posts` array, missed a followed/related post, and
     returned silently — the card looked dead. Pass the post's own list through. */
@@ -962,6 +972,65 @@ function heartBurst(on){
  el.classList.add('burst');
 }
 
+const saveLabels={
+ saved:['Saved','Original saved on server'],
+ saving:['Saving','Saving original…'],
+ queued:['Queued','Original queued for saving'],
+ retry:['Retrying','Download failed · will retry'],
+ unavailable:['Unavailable','Original unavailable · will check again'],
+ paused:['Paused','Saving paused · storage limit'],
+ offline:['Offline','Saving service offline'],
+ unknown:['Unchecked','Save status unavailable']
+};
+let saveTimer;
+function watchSave(node,id,on){
+ if(!node)return;
+ node.textContent='';
+ node.removeAttribute('title');
+ delete node.dataset.state;
+ delete node.dataset.archiveId;
+ if(!on || !/^(?:r34)?[0-9]+$/.test(String(id)))return;
+ node.dataset.archiveId=String(id);
+ clearTimeout(saveTimer);
+ saveTimer=setTimeout(refreshSaves,80);
+}
+
+async function refreshSaves(){
+ if(document.hidden)return;
+ const groups=new Map();
+ for(const node of document.querySelectorAll('[data-archive-id]')){
+  const box=node.parentElement.getBoundingClientRect();
+  if(node.id==='vsave' ? !view.classList.contains('open') : box.bottom<0 || box.top>innerHeight || !box.width)continue;
+  const id=node.dataset.archiveId;
+  if(!groups.has(id))groups.set(id,[]);
+  groups.get(id).push(node);
+ }
+ if(!groups.size)return;
+ const ids=[...groups.keys()].slice(0,250);
+ let states={};
+ try{
+  const result=await fetch('/api/favorite-status?ids='+ids.join(',')+K,{cache:'no-store'});
+  if(result.ok)states=await result.json();
+ }catch{}
+ for(const id of ids){
+  const state=states[id]||'unknown';
+  const label=saveLabels[state]||saveLabels.unknown;
+  for(const node of groups.get(id)){
+   if(node.dataset.archiveId!==id)continue;
+   node.dataset.state=state;
+   node.title=label[1];
+   node.textContent=node.id==='vsave'?label[1]:label[0];
+  }
+ }
+}
+function scheduleSaveCheck(){
+ clearTimeout(saveTimer);
+ saveTimer=setTimeout(refreshSaves,180);
+}
+addEventListener('scroll',scheduleSaveCheck,{passive:true});
+document.addEventListener('visibilitychange',scheduleSaveCheck);
+setInterval(refreshSaves,12000);
+
 async function toggleFav(id,btn,selectedPost){
  /* remote fav client — remote ids are prefixed (r34..., px...) and need their
     own table, so the source and a payload travel with the request */
@@ -982,6 +1051,7 @@ async function toggleFav(id,btn,selectedPost){
  cache.clear();
  document.querySelectorAll(`.heart[data-id="${CSS.escape(String(id))}"]`).forEach(b=>{
   b.classList.toggle('on',on);
+  watchSave(b.closest('.card')?.querySelector('.save-badge'),id,on);
   b.setAttribute('aria-pressed',String(on));
   b.title=on?'Remove from favorites':'Add to favorites';
   b.setAttribute('aria-label',b.title);
@@ -1846,6 +1916,7 @@ function setStage(p){
 }
 
 function setViewerFavorite(on){
+ watchSave($('vsave'),viewerPost?.id,on);
  vfav.classList.toggle('on',on);
  vfav.setAttribute('aria-pressed',String(on));
  $('vfavtext').textContent=on?'Favorited':'Favorite';
@@ -1950,7 +2021,7 @@ vtags.querySelectorAll('.tag').forEach(b=>{
   ? `<a href="${esc(_srcHref)}" target="_blank" rel="noopener noreferrer">${esc(_srcLabel)} ↗</a>`
   : p.source_host?`<span class="srchost">${esc(p.source_host)}</span>`:'';
  vlinks.innerHTML=(p.page?`<a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer">${source} post ↗</a>`:'')+
-  (p.original?`<a href="${esc(p.original)}" target="_blank" rel="noopener noreferrer">Original file ↗</a>`:'')+
+  (p.original?`<a href="${esc(imgUrl(p.original,p.id,'original'))}" target="_blank" rel="noopener noreferrer">Original file ↗</a>`:'')+
   (!remote?srcLink:'')+elsewhereLinks(tg,cats);
  wireElsewhere();
  if(changed)buildStrip();

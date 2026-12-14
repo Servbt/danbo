@@ -35,7 +35,7 @@ PY="${DANBO_PY:-/usr/bin/python3}"
 
 # Files that must move together. A partial copy is what broke search.
 SYNC_FILES=(app.py page.html search.py recommend.py rule34.py rule34video.py
-            pixiv.py pixivfeed.py mediacache.py r34tagcache.py tags.py
+            pixiv.py pixivfeed.py favorite_store.py mediacache.py r34tagcache.py tags.py
             crawl.py storageguard.py preflight.py)
 
 sync_src() {
@@ -76,7 +76,7 @@ check_imports() {
   "$PY" - "$DIR" <<'PYEOF' || return 1
 import ast, sys, pathlib
 d = pathlib.Path(sys.argv[1])
-for f in ("app.py", "search.py", "recommend.py", "rule34.py"):
+for f in ("app.py", "favorite_store.py", "search.py", "recommend.py", "rule34.py"):
     p = d / f
     if p.exists():
         try:

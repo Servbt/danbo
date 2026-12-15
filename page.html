@@ -133,8 +133,9 @@ button{color:inherit}
 
 /* A justified contact sheet keeps portrait and landscape work in reading order. */
 /* BIGGER-MEDIA: larger tiles */
+/* TIGHT-GAPS: minimal gutter so the artwork, not the spacing, dominates. */
 .grid{--tile-base:clamp(200px,19vw,290px);display:flex;flex-wrap:wrap;align-items:start;
-  gap:20px 12px;margin-top:4px}
+  gap:10px 5px;margin-top:2px}
 .grid::after{content:"";flex:10000 0 0}
 .card{--ratio:1;position:relative;min-width:0;flex:var(--ratio) 1 calc(var(--tile-base) * var(--ratio))}
 .card-open{display:block;width:100%;border:0;background:none;padding:0;text-align:left;cursor:pointer}
@@ -151,7 +152,7 @@ button{color:inherit}
 .heart:hover,.heart.on{color:var(--acc);background:var(--soft)}
 .heart.on svg{fill:currentColor}
 @media(max-width:620px){
-  .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px 9px}
+  .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 4px}
   .grid::after{display:none}.card-media{aspect-ratio:1}
   .collection-heading{gap:12px;padding-bottom:14px}.collection-count{max-width:40%}
   .card-caption{padding-right:31px}.heart{width:32px}
@@ -191,7 +192,7 @@ nav button #navsrcic{width:21px;border:1px solid currentColor;border-radius:4px;
 #view button{font-family:inherit}
 #view :focus-visible{outline:2px solid var(--v-accent);outline-offset:3px}
 .vbar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex:none;
- padding:calc(12px + env(safe-area-inset-top)) max(20px,4vw) 12px;
+ padding:calc(10px + env(safe-area-inset-top)) max(10px,1.6vw) 10px;
  background:var(--v-bg);border-bottom:1px solid var(--v-line)}
 .vbar-actions{display:flex;align-items:center;gap:20px}
 #vpos{font:500 .75rem/1.3 ui-monospace,monospace;color:var(--v-muted);font-variant-numeric:tabular-nums}
@@ -209,8 +210,8 @@ nav button #navsrcic{width:21px;border:1px solid currentColor;border-radius:4px;
 .scrollarea{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 /* BIGGER-DETAIL: the info column flexes and the frame is wider, so the image
    gets the space instead of sitting in a narrow box beside dead margins. */
-.vlayout{display:grid;grid-template-columns:minmax(0,1fr) minmax(260px,clamp(260px,22vw,400px));gap:clamp(18px,2.6vw,44px);
- max-width:2100px;margin:auto;padding:clamp(18px,3vw,48px) max(16px,2.4vw) max(40px,env(safe-area-inset-bottom));align-items:start}
+.vlayout{display:grid;grid-template-columns:minmax(0,1fr) minmax(260px,clamp(260px,22vw,400px));gap:clamp(10px,1.4vw,22px);
+ max-width:2100px;margin:auto;padding:clamp(6px,1vw,14px) max(6px,1vw) max(40px,env(safe-area-inset-bottom));align-items:start}
 .vmedia,.vinfo,#recsec{min-width:0}
 .vstage{position:relative;display:flex;align-items:center;justify-content:center;isolation:isolate;
  /* BIGGER-MEDIA: taller stage so the image can fill more of the screen */

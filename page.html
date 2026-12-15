@@ -149,6 +149,9 @@ button{color:inherit}
 .card-media.gone::before{content:"Image unavailable";font:600 10px/1.4 var(--mono);
  letter-spacing:.06em;text-align:center;padding:0 8px;text-transform:uppercase;opacity:.75}
 .card-media.gone img{display:none}
+/* HIDE-UNAVAILABLE: the tile keeps its slot in markup, but the whole card is
+   removed from the flow when the filter is on, so the grid closes up. */
+body.hide-gone .card:has(.card-media.gone){display:none}
 @media(hover:hover){.card-open:hover img{transform:scale(1.025)}.card-open:hover .card-title{color:var(--acc)}}
 .card-caption{display:block;padding:7px 38px 0 0}
 .card-title,.card-meta{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -504,6 +507,10 @@ body[data-src-theme="rule34"]{
           title="High-scoring and recent, using Danbooru's order:rank formula">🔥 Hot</button>
   <button id="animonly" type="button" class="animbtn" aria-pressed="false">Animated only</button>
   <button id="animnone" type="button" class="animbtn" aria-pressed="false">Still images only</button>
+  <!-- HIDE-UNAVAILABLE: drop posts whose image cannot load at all (dead source,
+       no recoverable md5). Client-side only, so it also covers cached pages. -->
+  <button id="hidegone" type="button" class="animbtn" aria-pressed="false"
+          title="Hide posts whose image cannot be loaded">Hide unavailable</button>
   <!-- RESET-FILTERS: restore every filter to its default in one tap. -->
   <button id="filterreset" type="button" class="filter-reset">Reset filters</button>
   </div>
@@ -683,6 +690,8 @@ let posts=[],page=0,loading=false,viewMode='search',curIdx=-1,favSet=new Set();
 let noAI=false;
 /* ANIM-BUTTONS: '' = all, 'only' = animated, 'none' = still images. */
 let animFilter='';
+/* HIDE-UNAVAILABLE: hide cards whose image cannot be loaded at all. */
+let hideGone=(function(){try{return localStorage.getItem('danbo-hidegone')==='1'}catch(e){return false}})();
 let src=(function(){try{return localStorage.getItem('danbo-src')||'danbo'}catch(e){return 'danbo'}})();
 // set when a page returned no NEW rows, so scrolling stops hammering the API
 let atEnd=false;
@@ -1269,6 +1278,19 @@ function syncAnimButtons(){
  if(n){ n.classList.toggle('on',animFilter==='none');
         n.setAttribute('aria-pressed',animFilter==='none'?'true':'false'); }
 }
+/* HIDE-UNAVAILABLE: pure CSS, so it works on cached pages too. Cards are marked
+   .gone when every rendition fails; this drops them from the grid entirely. */
+function syncHideGone(){
+ document.body.classList.toggle('hide-gone',hideGone);
+ const b=$('hidegone');
+ if(b){ b.classList.toggle('on',hideGone);
+        b.setAttribute('aria-pressed',hideGone?'true':'false'); }
+}
+function setHideGone(v){
+ hideGone=(v==null)?!hideGone:!!v;
+ try{localStorage.setItem('danbo-hidegone',hideGone?'1':'0')}catch(e){}
+ syncHideGone();
+}
 function setAnimFilter(v){
  animFilter=(animFilter===v)?'':v;
  syncAnimButtons();
@@ -1298,6 +1320,8 @@ function resetFilters(reload){
  noAI=false;
  /* ANIM-BUTTONS: the media filter is a filter too. */
  animFilter=''; syncAnimButtons();
+ /* HIDE-UNAVAILABLE: also a filter, so reset clears it. */
+ hideGone=false; setHideGone(false);
  /* HOT-BUTTON: resetting filters also clears Hot. */
  syncHotButton();
  const b=$('noai');
@@ -1309,6 +1333,8 @@ function resetFilters(reload){
 }
 const filterReset=$('filterreset');
 if(filterReset) filterReset.addEventListener('click',()=>resetFilters(true));
+const hideGoneBtn=$('hidegone');
+if(hideGoneBtn) hideGoneBtn.addEventListener('click',()=>setHideGone());
 
 /* INFO-COLLAPSE: remember whether the reader keeps details open. Collapsed by
    default; only a deliberate expand is remembered. */
@@ -2852,6 +2878,7 @@ topBtn.addEventListener('click',()=>scrollTo({top:0,behavior:'smooth'}));
  if(init.get('sort'))sortEl.value=init.get('sort');
  applySrc();
  restoreFilters();
+ syncHideGone();
  // remote favourites live in their own table (remote fav client)
  try{
   const rf=await api('/api/remote-favs');

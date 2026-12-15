@@ -1,8 +1,10 @@
 """Small offline regressions for crawler UPSERT and external-content FTS sync."""
+import hashlib
 import pathlib
 import sqlite3
 import tempfile
 import unittest
+import unittest.mock
 
 import crawl
 
@@ -107,6 +109,49 @@ class UpsertFTSTests(unittest.TestCase):
         self.assertEqual(crawl.upsert(self.db, [{}, {"id": 0}]), 0)
         self.assertFalse(self.db.in_transaction)
         self.assert_fts_valid()
+
+
+class Md5RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.db = sqlite3.connect(pathlib.Path(self.directory.name) / "posts.db",
+                                  isolation_level=None)
+        self.db.executescript(pathlib.Path(__file__).with_name("schema.sql").read_text())
+
+    def tearDown(self):
+        self.db.close()
+        self.directory.cleanup()
+
+    def test_recover_source_md5_is_hash_of_source_bytes(self):
+        payload = b"the source file bytes"
+        with unittest.mock.patch.object(crawl, "_download_source_bytes", return_value=payload):
+            md5 = crawl.recover_source_md5({"md5": None, "source": "https://i.pximg.net/a.jpg"})
+        self.assertEqual(md5, hashlib.md5(payload).hexdigest())
+
+    def test_recover_source_md5_skips_when_md5_already_present(self):
+        self.assertIsNone(crawl.recover_source_md5({"md5": "abcd", "source": "https://i.pximg.net"}))
+
+    def test_recover_source_md5_skips_non_http_source(self):
+        self.assertIsNone(crawl.recover_source_md5({"md5": None, "source": "nil"}))
+
+    def test_recover_source_md5_ignores_download_failure(self):
+        with unittest.mock.patch.object(crawl, "_download_source_bytes", side_effect=OSError):
+            self.assertIsNone(crawl.recover_source_md5({"md5": None, "source": "https://i.pximg.net"}))
+
+    def test_recover_batch_returns_only_fixed_ids(self):
+        good = {"id": 5, "md5": None, "source": "https://i.pximg.net/a.jpg"}
+        bad = {"id": 6, "md5": None, "source": "nil"}
+        with unittest.mock.patch.object(crawl, "_download_source_bytes", return_value=b"aa"):
+            recovered = crawl.recover_batch([good, bad])
+        self.assertEqual(set(recovered), {5})
+
+    def test_upsert_writes_recovered_md5_before_commit(self):
+        post = {"id": 99, "tag_string": "x", "source": "https://i.pximg.net/a.jpg"}
+        with unittest.mock.patch.object(crawl, "recover_source_md5",
+                                        return_value="deadbeef0000000000000000000000ff"):
+            crawl.upsert(self.db, [post])
+        self.assertEqual(self.db.execute("SELECT md5 FROM posts WHERE id=99").fetchone()[0],
+                         "deadbeef0000000000000000000000ff")
 
 
 if __name__ == "__main__":

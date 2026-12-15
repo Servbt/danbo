@@ -2322,15 +2322,34 @@ function closeView(noHistory){
   try{history.back()}catch(e){}
  }
 }
+/* HIDE-UNAVAILABLE: the filter hides unavailable cards with CSS, but the viewer
+   pages by index through `posts`, so a swipe would still land on one. A post is
+   unavailable when it has no image URL at all -- the same condition that makes
+   the grid mark its card .gone. A thumbnail that 404s later is not knowable
+   here, but those posts do have URLs and are rare. */
+function postUnavailable(p){
+ if(!p) return true;
+ return !p.thumb && !p.original && !p.sample;
+}
+
+/* Next index in direction d that the filter allows, or -1 if there is none. */
+function nextAllowed(from,d){
+ for(let i=from+d; i>=0 && i<posts.length; i+=d){
+  if(!(hideGone && postUnavailable(posts[i]))) return i;
+ }
+ return -1;
+}
+
 async function step(d){
  if(!d||curIdx<0)return;
- const n=curIdx+d;
- if(n<0)return;
- if(n>=posts.length){
-  if(activeCtx!=='_main'||atEnd)return;
+ let n=nextAllowed(curIdx,d);
+ if(n<0 && d>0 && activeCtx==='_main' && !atEnd){
+  // Nothing further in what we have: load another page and look again.
   await run(false);
-  if(!view.classList.contains('open')||n>=posts.length)return;
+  if(!view.classList.contains('open'))return;
+  n=nextAllowed(curIdx,d);
  }
+ if(n<0)return;
  curIdx=n;
  const p=posts[curIdx];
  renderView();

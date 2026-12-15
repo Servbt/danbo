@@ -518,6 +518,48 @@ def urls(md5, ext, w, h):
     return d
 
 
+# LAZY-MD5: danbooru blanks md5 (and file_url) on posts carrying a restricted
+# tag for anyone below the unpurchasable Gold level. Every CDN URL is derived
+# from md5, so those posts render with no image at all. The md5 is the md5 of
+# the source file, so it can be rebuilt by fetching `source` and hashing it --
+# but a bulk sweep over the archive would download every restricted post up
+# front. Instead this recovers on demand: the first time such a post is
+# displayed, its source is fetched once and the md5 is written back, so every
+# later view is free. Failures are cached too, so a dead source is not retried
+# on every request.
+_MD5_RETRY = {}          # post_id -> monotonic time of last failed attempt
+_MD5_RETRY_TTL = 6 * 3600
+
+
+def recover_md5_lazy(con, post_id, source, now=None):
+    """Fetch+hash one post's source to fill a blank md5. Returns md5 or None.
+
+    Never raises: a dead or slow source just leaves the post without an image,
+    exactly as danbooru returned it.
+    """
+    import time as _t
+    now = now if now is not None else _t.monotonic()
+    last = _MD5_RETRY.get(post_id)
+    if last is not None and now - last < _MD5_RETRY_TTL:
+        return None
+    try:
+        import crawl
+        md5 = crawl.recover_source_md5({"id": post_id, "source": source})
+    except Exception:
+        md5 = None
+    if not md5:
+        _MD5_RETRY[post_id] = now
+        return None
+    try:
+        with con:
+            con.execute("UPDATE posts SET md5=? WHERE id=? AND (md5 IS NULL OR md5='')",
+                        (md5, post_id))
+    except Exception:
+        pass
+    _MD5_RETRY.pop(post_id, None)
+    return md5
+
+
 def suggest(con, prefix, limit=40):
     """Autocomplete: exact > prefix > word-boundary substring > mid-string.
 

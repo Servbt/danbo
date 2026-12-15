@@ -195,6 +195,8 @@ def upsert(c, posts):
             new_md5 = recovered[r[0]] if r[0] in recovered else r[2]
             new_rows.append((r[0], r[1], new_md5) + r[3:])
         rows = new_rows
+        # RESTORED-MARK: record that these md5s were rebuilt rather than received,
+        # so the UI can badge them. Written inside the same transaction below.
     # Storage guard runs BEFORE any transaction opens, so a refusal leaves no
     # work in flight and the caller can stop cleanly and resume later.
     SG.require_safe(c)
@@ -214,6 +216,13 @@ def upsert(c, posts):
             "deleted=excluded.deleted,source=excluded.source,tags=excluded.tags",
             rows,
         )
+        # RESTORED-MARK: same transaction as the posts, so a marker can never
+        # outlive a rolled-back insert.
+        if recovered:
+            now = int(time.time())
+            c.executemany(
+                "INSERT OR IGNORE INTO meta(k,v) VALUES(?,?)",
+                [(f"md5_restored:{pid}", str(now)) for pid in recovered])
         c.execute("COMMIT")
     except BaseException:
         if c.in_transaction:

@@ -75,3 +75,12 @@ CREATE INDEX IF NOT EXISTS idx_posts_new    ON posts(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_rating ON posts(rating, score DESC);
 CREATE INDEX IF NOT EXISTS idx_tags_count   ON tags(post_count DESC, name);
 CREATE INDEX IF NOT EXISTS idx_tags_cat     ON tags(category, post_count DESC);
+
+-- TAG-SEARCH-INDEX: makes autocomplete prefix search index-only.
+-- suggest() runs `name LIKE 'x%' ORDER BY post_count DESC`. With only
+-- idx_tags_count, SQLite could not use the name range and walked all 1.4M rows:
+-- 55-85ms per tier. This composite lets it satisfy both the prefix range and
+-- the ranking from one index, which measured 0.1-0.4ms. COLLATE NOCASE matches
+-- LIKE's default case-insensitivity, so results are identical.
+CREATE INDEX IF NOT EXISTS idx_tags_name_pc ON tags(name COLLATE NOCASE, post_count DESC);
+

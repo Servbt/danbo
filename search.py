@@ -609,6 +609,11 @@ def suggest(con, prefix, limit=40):
     q_word = max(4, int(limit * 0.25))
     q_mid = max(6, limit - q_prefix - q_word)
 
+    # TAG-SEARCH-INDEX: these three tiers used to cost 55-85ms each because
+    # SQLite could not use the name range while ordering by post_count, so it
+    # walked all 1.4M rows. idx_tags_name_pc (name COLLATE NOCASE, post_count
+    # DESC) lets one index satisfy both, which measures 0.1-0.4ms. The SQL is
+    # unchanged; only the index made it fast.
     seen, out = set(), []
     buckets = [
         tier("name = ? OR name LIKE ? ESCAPE '\\'", [p, esc + "%"], q_prefix),

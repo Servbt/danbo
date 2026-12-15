@@ -377,9 +377,16 @@ img.viewer-preview{width:100%;height:100%}
 }
 
 #fsview{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;
- background:#000;touch-action:pan-y pinch-zoom}
+ background:#000;touch-action:none;overflow:hidden}
 #fsview[hidden]{display:none}
-#fsview img{display:block;max-width:100%;max-height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none}
+/* FS-ZOOM: the image is transformed for zoom/pan, so it must not be constrained
+   by max-width/height once scaled. transform-origin is set from JS so a pinch or
+   drag zooms about the point being touched. */
+#fsview img{display:block;max-width:100%;max-height:100%;object-fit:contain;
+ user-select:none;-webkit-user-drag:none;transform-origin:center center;
+ will-change:transform;transition:transform .12s ease-out}
+#fsview.zoomed img{transition:none;cursor:grab}
+#fsview.zoomed.dragging img{cursor:grabbing}
 /* FS-HEART-BTN: mirrors the close button's treatment, bottom left, inside the
    safe area so it clears the home indicator. */
 #fsfav{position:absolute;bottom:calc(16px + env(safe-area-inset-bottom));
@@ -2412,6 +2419,9 @@ function fsSync(){
  if(!fsview || fsview.hidden) return;
  const p=posts[curIdx];
  if(!p){ fsclose(); return; }
+ // FS-ZOOM-PAN: a new post starts unzoomed, so a leftover pan cannot leave the
+ // next image off-centre.
+ fsResetZoom();
  if(isVideo(p)){
   clearViewerImage(fsimg);
   fsnotice.textContent='Video plays in the normal view';
@@ -2432,6 +2442,7 @@ function fsopen(){
  fsview.hidden=false;
  fsview.setAttribute('aria-hidden','false');
  document.body.classList.add('fs-open');
+ fsResetZoom();
  fsSync();
  $('fsclose').focus({preventScroll:true});
 }
@@ -2441,6 +2452,7 @@ function fsclose(){
  fsview.hidden=true;
  fsview.setAttribute('aria-hidden','true');
  document.body.classList.remove('fs-open');
+ fsResetZoom();
  clearViewerImage(fsimg);
 }
 
@@ -2537,16 +2549,103 @@ tapGestures.attach(fsimg, fsclose,
 const FS_SWIPE_PX=42;
 let fsStart=null, fsFired=false, fsLastStep=0;
 
+/* FS-ZOOM-PAN
+ * -----------
+ * Vertical drag zooms: down to zoom in, up to zoom out. While zoomed, a
+ * horizontal drag pans the image and must NOT page to the next post -- that is
+ * the whole point of zooming in. Paging is only available at scale 1, so a
+ * horizontal swipe at rest still browses.
+ *
+ * Zoom is tracked in JS rather than left to the browser's pinch-zoom because a
+ * native pinch cannot distinguish "pan while zoomed" from "swipe to page", and
+ * it cannot be reset when the post changes.
+ */
+const FS_MIN_SCALE=1, FS_MAX_SCALE=6;
+let fsScale=1, fsPanX=0, fsPanY=0;
+let fsMode=null;          // 'zoom' | 'pan' | 'swipe'
+let fsPinch=null;         // {dist, scale} while two fingers are down
+
+function fsApply(){
+ const img=$('fsimg');
+ if(!img) return;
+ img.style.transform=`translate(${fsPanX}px,${fsPanY}px) scale(${fsScale})`;
+ const v=$('fsview');
+ v.classList.toggle('zoomed',fsScale>1.001);
+}
+
+function fsClampPan(){
+ const img=$('fsimg'), v=$('fsview');
+ if(!img||fsScale<=1.001){ fsPanX=0; fsPanY=0; return; }
+ // How far the scaled image overflows the viewport on each axis. Panning is
+ // limited to that overflow so the image can never be dragged off-screen.
+ const ow=Math.max(0,(img.clientWidth*fsScale-v.clientWidth)/2);
+ const oh=Math.max(0,(img.clientHeight*fsScale-v.clientHeight)/2);
+ fsPanX=Math.max(-ow,Math.min(ow,fsPanX));
+ fsPanY=Math.max(-oh,Math.min(oh,fsPanY));
+}
+
+function fsResetZoom(){
+ fsScale=1; fsPanX=0; fsPanY=0; fsMode=null; fsPinch=null;
+ const img=$('fsimg');
+ if(img){ img.style.transform=''; img.style.transformOrigin='center center'; }
+ const v=$('fsview');
+ if(v){ v.classList.remove('zoomed','dragging'); }
+}
+
 fsview.addEventListener('touchstart',e=>{
- if(e.touches.length!==1||e.target.closest('button')){ fsStart=null; return; }
- fsStart={x:e.touches[0].clientX, y:e.touches[0].clientY};
+ if(e.target.closest('button')){ fsStart=null; return; }
+ if(e.touches.length===2){
+  // Two fingers: pinch. Record the span so the ratio drives the scale.
+  const a=e.touches[0], b=e.touches[1];
+  fsPinch={dist:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY), scale:fsScale};
+  fsMode='zoom'; fsStart=null;
+  return;
+ }
+ if(e.touches.length!==1){ fsStart=null; return; }
+ fsStart={x:e.touches[0].clientX, y:e.touches[0].clientY,
+          panX:fsPanX, panY:fsPanY, scale:fsScale};
  fsFired=false;
+ // At scale 1 a vertical drag zooms; once zoomed it pans.
+ fsMode=(fsScale>1.001)?'pan':'zoom';
 },{passive:true});
 
 fsview.addEventListener('touchmove',e=>{
+ if(fsPinch && e.touches.length===2){
+  e.preventDefault();
+  const a=e.touches[0], b=e.touches[1];
+  const d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);
+  if(fsPinch.dist>0){
+   fsScale=Math.max(FS_MIN_SCALE,Math.min(FS_MAX_SCALE,
+     fsPinch.scale*(d/fsPinch.dist)));
+   fsClampPan(); fsApply();
+  }
+  return;
+ }
  if(!fsStart||e.touches.length!==1) return;
  const t=e.touches[0];
  const dx=t.clientX-fsStart.x, dy=t.clientY-fsStart.y;
+
+ if(fsMode==='pan'){
+  // Zoomed in: drag moves the view. Never pages, in any direction.
+  e.preventDefault();
+  fsview.classList.add('dragging');
+  fsPanX=fsStart.panX+dx; fsPanY=fsStart.panY+dy;
+  fsClampPan(); fsApply();
+  return;
+ }
+
+ if(fsMode==='zoom'){
+  // Down zooms in, up zooms out. 260px of travel covers the whole range.
+  if(Math.abs(dy)<6) return;
+  e.preventDefault();
+  fsScale=Math.max(FS_MIN_SCALE,Math.min(FS_MAX_SCALE,
+    fsStart.scale + dy/260));
+  if(fsScale<=1.001){ fsPanX=0; fsPanY=0; }
+  fsClampPan(); fsApply();
+  return;
+ }
+
+ // ---- scale 1, horizontal: page to the next/previous post ----
  if(Math.abs(dx)<FS_SWIPE_PX || Math.abs(dx)<1.6*Math.abs(dy)) return;
  // FS-SWIPE-COOLDOWN: a long drag re-arms every 42px, which on a wide screen
  // could rip through a dozen images. A short gate keeps it quick but stops one
@@ -2556,15 +2655,30 @@ fsview.addEventListener('touchmove',e=>{
  fsLastStep=now;
  step(dx<0?1:-1);
  // re-arm from here so continuing the same drag pages again
- fsStart={x:t.clientX, y:t.clientY};
+ fsStart={x:t.clientX, y:t.clientY, panX:fsPanX, panY:fsPanY, scale:fsScale};
  fsFired=true;
-},{passive:true});
+},{passive:false});
 
 fsview.addEventListener('touchend',e=>{
- // a horizontal drag that already paged must not also count as a tap-to-close
- fsStart=null;
+ if(e.touches.length===1){
+  // One finger lifted from a pinch: continue as a pan from where it is now.
+  const t=e.touches[0];
+  fsPinch=null;
+  fsStart={x:t.clientX, y:t.clientY, panX:fsPanX, panY:fsPanY, scale:fsScale};
+  fsMode=(fsScale>1.001)?'pan':'zoom';
+  return;
+ }
+ if(e.touches.length===0){
+  fsPinch=null;
+  // A zoom drag that ended below 1 snaps flat.
+  if(fsScale<=1.001){ fsScale=1; fsPanX=0; fsPanY=0; fsApply(); }
+  fsview.classList.remove('dragging');
+  fsStart=null;
+ }
 },{passive:true});
-fsview.addEventListener('touchcancel',()=>{fsStart=null},{passive:true});
+fsview.addEventListener('touchcancel',()=>{
+ fsPinch=null; fsStart=null; fsview.classList.remove('dragging');
+},{passive:true});
 
 /* Tap the black area (not the image) to leave, matching the viewer's blank click. */
 fsview.addEventListener('click',ev=>{

@@ -152,6 +152,10 @@ button{color:inherit}
 /* HIDE-UNAVAILABLE: the tile keeps its slot in markup, but the whole card is
    removed from the flow when the filter is on, so the grid closes up. */
 body.hide-gone .card:has(.card-media.gone){display:none}
+/* Same filter for the viewer filmstrip. Its buttons are indexed by position in
+   `posts`, so they are hidden rather than removed -- navigation still works. */
+body.hide-gone .strip button.gone{display:none}
+.strip button.gone img{opacity:.15}
 @media(hover:hover){.card-open:hover img{transform:scale(1.025)}.card-open:hover .card-title{color:var(--acc)}}
 .card-caption{display:block;padding:7px 38px 0 0}
 .card-title,.card-meta{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1290,6 +1294,9 @@ function setHideGone(v){
  hideGone=(v==null)?!hideGone:!!v;
  try{localStorage.setItem('danbo-hidegone',hideGone?'1':'0')}catch(e){}
  syncHideGone();
+ /* STRIP-UNAVAILABLE: the grid updates through CSS, but the filmstrip is built
+    in JS, so rebuild it if the viewer is open. */
+ try{ if(typeof buildStrip==='function' && $('view') && $('view').classList.contains('open')) buildStrip(); }catch(e){}
 }
 function setAnimFilter(v){
  animFilter=(animFilter===v)?'':v;
@@ -2208,6 +2215,11 @@ function buildStrip(){
   if(i===curIdx)button.setAttribute('aria-current','true');
   const img=document.createElement('img');
   img.loading='lazy';img.src=imgUrl(p.thumb,p.id,'thumb');img.alt='';
+  /* STRIP-UNAVAILABLE: a post with no image at all still needs its slot here so
+     data-i keeps pointing at the right index in `posts`; it is marked instead of
+     shown, and the Hide unavailable filter removes it. */
+  if(!p.thumb && !p.original && !p.sample)button.classList.add('gone');
+  else img.onerror=()=>button.classList.add('gone');
   button.append(img);fragment.append(button);
  });
  strip.append(fragment);

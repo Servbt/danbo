@@ -990,18 +990,30 @@ class H(BaseHTTPRequestHandler):
 
         if u.path == "/api/suggest":
             word = p.get("q", [""])[0]
-            suggest = R34.suggest if pick_source(p) == "rule34" else danbooru_suggest
-            try:
-                suggestions = suggest(word)
-            except (OSError, HTTPException, ValueError, R34.Rule34Error):
-                # Fall back only on a service failure. A valid empty list is final.
+            if pick_source(p) == "rule34":
+                try:
+                    suggestions = R34.suggest(word)
+                except (OSError, HTTPException, ValueError, R34.Rule34Error):
+                    suggestions = []
+            else:
+                # SUGGEST-LOCAL-FIRST: the local archive answers in 0.5-65ms,
+                # while danbooru's autocomplete costs a ~70ms round-trip on every
+                # keystroke and is the real cause of the laggy feel. Local is the
+                # primary source now; the API is only consulted when the local
+                # index has nothing useful, so a tag we have never seen can still
+                # be suggested.
                 try:
                     rows = S.suggest(db(), word)
                 except sqlite3.Error:
                     rows = []
                 suggestions = [{"name": name, "cat": CATNAME.get(category, "general"),
-                                "count": count, "fallback": True}
+                                "count": count}
                                for name, category, count in rows]
+                if not suggestions:
+                    try:
+                        suggestions = danbooru_suggest(word)
+                    except (OSError, HTTPException, ValueError):
+                        suggestions = []
             return self._send(200, json.dumps(suggestions))
         if u.path == "/img":
             _url = p.get("u", [""])[0]

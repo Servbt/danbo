@@ -119,24 +119,15 @@ button{color:inherit}
 .tile .cap{display:block;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tile .vbadge,.media-badge{position:absolute;top:7px;left:7px;background:#181816e8;color:white;
   border-radius:3px;font:600 10px/1.4 var(--sans);letter-spacing:.07em;padding:3px 6px;pointer-events:none}
-/* RESTORED-BADGE: marks a post whose md5 danbooru censored and the app rebuilt
-   from the source. Deliberately small — it is a note, not a label. Sits
-   top-LEFT: the top-right corner already belongs to .save-badge, which would
-   paint over it. */
-.restored-badge{position:absolute;top:7px;left:7px;width:16px;height:16px;display:grid;
-  place-items:center;border-radius:3px;background:var(--acc);color:#fff;
-  font:700 10px/1 var(--sans);pointer-events:none;box-shadow:0 1px 3px #0008;z-index:1}
-.card-media .restored-badge,.strip .restored-badge{left:5px;top:5px;width:14px;height:14px;font-size:9px}
-/* When a media badge (GIF / VIDEO) is present it owns the top-left corner, so
-   the R steps aside to the top-right where nothing occupies it. */
-.card-media:has(.media-badge) .restored-badge{left:auto;right:5px}
-/* RESTORED-BADGE: the detail page spells it out instead of showing a letter. */
-.vrestored{display:inline-flex;align-items:center;gap:6px;margin:8px 0 0;
-  font:600 .72rem/1 var(--sans);letter-spacing:.06em;text-transform:uppercase;
-  color:var(--acc)}
-.vrestored::before{content:"R";display:grid;place-items:center;width:15px;height:15px;
-  border-radius:3px;background:var(--acc);color:#fff;font:700 9px/1 var(--sans);
-  letter-spacing:0}
+/* RESTORED-TAG: inline mark for a post whose censored md5 was rebuilt from the
+   source. Sits directly before the title text, so it reads as part of the
+   caption rather than floating over the artwork. */
+.restored-tag{display:inline-grid;place-items:center;width:13px;height:13px;
+  margin-right:5px;vertical-align:-1px;border-radius:3px;background:var(--acc);
+  color:#fff;font:700 8.5px/1 var(--sans);letter-spacing:0}
+/* RESTORED-TAG: the detail page reuses the same inline mark before the title. */
+#vtitle .restored-tag{width:20px;height:20px;font-size:12px;margin-right:8px;
+  vertical-align:2px;border-radius:4px}
 .followbar{display:flex;gap:7px;overflow-x:auto;scrollbar-width:thin;padding:3px 2px}
 #followsec .follow-inner{display:flex;align-items:center;gap:14px;padding:9px 0;border-top:1px solid var(--edge)}
 #followsec .followbar{flex:1;min-width:0}
@@ -640,7 +631,6 @@ body[data-src-theme="rule34"]{
    <aside class="vinfo" aria-labelledby="vtitle">
     <p class="vsource" id="vsource"></p>
     <h2 id="vtitle"></h2>
-    <p id="vrestored" class="vrestored" hidden>Image restored from source</p>
     <p id="vsave" role="status"></p>
     <!-- INFO-COLLAPSE: everything below the title folds away by default, so the
          source label and post title stay visible but the page is not swallowed
@@ -943,9 +933,8 @@ function card(p,openPost,historyDetail){
     data-anim="${ext==='gif'?esc(imgUrl(p.original||p.sample,p.id,'original')):''}"
     alt="">
     <span class="save-badge"></span>
-    ${p.restored?'<span class="restored-badge" title="Image restored from source">R</span>':''}
     ${marker?'<span class="media-badge">'+marker+'</span>':''}</span>
-   <span class="card-caption"><span class="card-title">${esc(title)}</span>
+   <span class="card-caption"><span class="card-title">${p.restored?'<span class="restored-tag" title="Image restored from source">R</span>':''}${esc(title)}</span>
     <span class="card-meta">${esc(parts.join(' · '))}</span></span>
   </button>
   <button type="button" class="heart${saved?' on':''}" data-id="${esc(String(p.id))}"
@@ -2025,8 +2014,7 @@ function renderView(p=posts[curIdx]){
  const postId=p.src_id??p.id;
  view.dataset.mediaSource=remote?p.source:'danbo';
  $('vsource').textContent=source+' / '+type;
- $('vtitle').textContent=p.title||'Post #'+postId;
- const vr=$('vrestored'); if(vr) vr.hidden=!p.restored;
+ $('vtitle').innerHTML=(p.restored?'<span class="restored-tag" title="Image restored from source">R</span>':'')+esc(p.title||'Post #'+postId);
  const tg=p.tags||[],cats=p.tagcats||[];
  const artists=tg.filter((_,i)=>cats[i]==='artist').map(t=>t.replace(/_/g,' '));
  $('vbyline').textContent=artists.length?'By '+artists.join(', '):p.author?(p.source==='rule34'?'Uploaded by ':'By ')+p.author:'';
@@ -2242,11 +2230,6 @@ function buildStrip(){
   if(!p.thumb && !p.original && !p.sample)button.classList.add('gone');
   else img.onerror=()=>button.classList.add('gone');
   button.append(img);
-  if(p.restored){
-   const r=document.createElement('span');
-   r.className='restored-badge';r.title='Image restored from source';r.textContent='R';
-   button.style.position='relative';button.append(r);
-  }
   fragment.append(button);
  });
  strip.append(fragment);

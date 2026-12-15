@@ -119,16 +119,17 @@ button{color:inherit}
 .tile .cap{display:block;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tile .vbadge,.media-badge{position:absolute;top:7px;left:7px;background:#181816e8;color:white;
   border-radius:3px;font:600 10px/1.4 var(--sans);letter-spacing:.07em;padding:3px 6px;pointer-events:none}
-/* RESTORED-TAG: inline mark for a post whose censored md5 was rebuilt from the
-   source. Follows the post id and borrows the bottom bar's treatment: mono type,
-   a hairline border in the accent colour, and a tight pill. */
-.restored-tag{display:inline-block;margin-left:6px;padding:1px 4px;
-  border:1px solid var(--acc);border-radius:3px;color:var(--acc);
-  font:700 9px/1.25 var(--mono);letter-spacing:.06em;vertical-align:1px;
+/* RESTORED-TAG: overlay mark for a post whose censored md5 was rebuilt from the
+   source. Sits bottom-right over the artwork, opposite the save badge and clear
+   of the GIF/VIDEO marker in the top-left. */
+.restored-tag{position:absolute;right:6px;bottom:6px;z-index:1;display:inline-block;
+  padding:1px 4px;border:1px solid var(--acc);border-radius:3px;
+  background:#181816e8;color:var(--acc);
+  font:700 9px/1.25 var(--mono);letter-spacing:.06em;pointer-events:none;
   text-transform:uppercase}
-/* RESTORED-TAG: the detail page reuses the same pill, scaled to the heading. */
-#vtitle .restored-tag{font-size:11px;padding:2px 6px;margin-left:10px;
-  vertical-align:middle;border-radius:4px}
+/* RESTORED-TAG: the detail page overlays the same pill on the image stage. */
+#vstage .restored-tag{right:10px;bottom:10px;font-size:10px;padding:2px 6px;
+  border-radius:4px;background:#211f1ee8}
 .followbar{display:flex;gap:7px;overflow-x:auto;scrollbar-width:thin;padding:3px 2px}
 #followsec .follow-inner{display:flex;align-items:center;gap:14px;padding:9px 0;border-top:1px solid var(--edge)}
 #followsec .followbar{flex:1;min-width:0}
@@ -624,6 +625,7 @@ body[data-src-theme="rule34"]{
     <div class="vstage" id="vstage">
      <button class="varrow" id="vprev" type="button" aria-label="Previous post"><svg class="vicon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg></button>
      <img id="vimg" alt="">
+     <span class="restored-tag" id="vrestored" title="Image restored from source" hidden>R</span>
      <p class="vnotice" id="vnotice" role="status"></p>
      <button class="varrow" id="vnext" type="button" aria-label="Next post"><svg class="vicon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 5 7 7-7 7"/></svg></button>
     </div>
@@ -934,8 +936,9 @@ function card(p,openPost,historyDetail){
     data-anim="${ext==='gif'?esc(imgUrl(p.original||p.sample,p.id,'original')):''}"
     alt="">
     <span class="save-badge"></span>
-    ${marker?'<span class="media-badge">'+marker+'</span>':''}</span>
-   <span class="card-caption"><span class="card-title">${esc(title)}${p.restored?'<span class="restored-tag" title="Image restored from source">R</span>':''}</span>
+    ${marker?'<span class="media-badge">'+marker+'</span>':''}
+    ${p.restored?'<span class="restored-tag" title="Image restored from source">R</span>':''}</span>
+   <span class="card-caption"><span class="card-title">${esc(title)}</span>
     <span class="card-meta">${esc(parts.join(' · '))}</span></span>
   </button>
   <button type="button" class="heart${saved?' on':''}" data-id="${esc(String(p.id))}"
@@ -2015,7 +2018,8 @@ function renderView(p=posts[curIdx]){
  const postId=p.src_id??p.id;
  view.dataset.mediaSource=remote?p.source:'danbo';
  $('vsource').textContent=source+' / '+type;
- $('vtitle').innerHTML=esc(p.title||'Post #'+postId)+(p.restored?'<span class="restored-tag" title="Image restored from source">R</span>':'');
+ $('vtitle').textContent=p.title||'Post #'+postId;
+ const vr=$('vrestored'); if(vr) vr.hidden=!p.restored;
  const tg=p.tags||[],cats=p.tagcats||[];
  const artists=tg.filter((_,i)=>cats[i]==='artist').map(t=>t.replace(/_/g,' '));
  $('vbyline').textContent=artists.length?'By '+artists.join(', '):p.author?(p.source==='rule34'?'Uploaded by ':'By ')+p.author:'';

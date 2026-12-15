@@ -214,12 +214,18 @@ def pixiv_artwork_url(src):
 def post_payload(con, r, favs, big=False, follows=None):
     """One post's full payload, including per-tag categories and all URLs."""
     ur = S.urls(r[2], r[3], r[5], r[6]) or {}
+    restored = False
     if not ur and (r[10] or "").strip().lower().startswith("http"):
         # LAZY-MD5: restricted posts arrive with a blank md5 and therefore no
         # URLs. Recover it from the source once, then build the URLs normally.
         md5 = S.recover_md5_lazy(con, r[0], r[10])
         if md5:
             ur = S.urls(md5, r[3], r[5], r[6]) or {}
+            restored = True
+    # RESTORED-MARK: also true for posts recovered on an earlier visit, so the
+    # badge persists rather than only appearing the first time.
+    if not restored and ur:
+        restored = S.is_md5_restored(con, r[0])
     if not ur and r[0] in favs and FS.local(str(r[0]), "original"):
         # A formerly missing MD5 may have been recovered by the worker.
         ur = {"original": "saved", "thumb720": "saved", "thumb360": "saved",
@@ -236,6 +242,7 @@ def post_payload(con, r, favs, big=False, follows=None):
         # PIXIV-SOURCE-LINK-PAYLOAD: when the source is a bare Pixiv CDN image,
         # give the UI the artwork page instead so the link is worth clicking.
         "source_page": pixiv_artwork_url(r[10] or ""),
+        "restored": restored,
         "tagcats": [cats.get(t, "general") for t in tags],
         "thumb": ur.get("thumb720" if big else "thumb360") or ur.get("thumb180") or "",
         "thumb720": ur.get("thumb720") or "",

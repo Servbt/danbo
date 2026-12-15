@@ -554,10 +554,25 @@ def recover_md5_lazy(con, post_id, source, now=None):
         with con:
             con.execute("UPDATE posts SET md5=? WHERE id=? AND (md5 IS NULL OR md5='')",
                         (md5, post_id))
+            # RESTORED-MARK: remember that this post's md5 was reconstructed, so
+            # the UI can badge it on every later view, not just the first. Kept in
+            # `meta` rather than a new column: adding a column to a 12.7M-row live
+            # table is far more invasive than one key per restored post.
+            con.execute("INSERT OR IGNORE INTO meta(k,v) VALUES(?,?)",
+                        (f"md5_restored:{post_id}", str(int(time.time()))))
     except Exception:
         pass
     _MD5_RETRY.pop(post_id, None)
     return md5
+
+
+def is_md5_restored(con, post_id):
+    """True when this post's md5 was reconstructed from its source by the app."""
+    try:
+        return con.execute("SELECT 1 FROM meta WHERE k=?",
+                           (f"md5_restored:{post_id}",)).fetchone() is not None
+    except Exception:
+        return False
 
 
 def suggest(con, prefix, limit=40):

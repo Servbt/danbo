@@ -114,6 +114,26 @@ class LazyMd5Tests(unittest.TestCase):
         self.assertIn("01/23/0123456789abcdef0123456789abcdef.jpg", ur["original"])
         self.assertTrue(ur["thumb360"].startswith("https://cdn.donmai.us/"))
 
+    def test_recovery_marks_the_post_restored(self):
+        self._post(8)
+        self.assertFalse(self.S.is_md5_restored(self.con, 8))
+        self._fake_recover("aaaa1122")
+        self.S.recover_md5_lazy(self.con, 8, "https://i.pximg.net/x.jpg")
+        self.assertTrue(self.S.is_md5_restored(self.con, 8))
+
+    def test_restored_mark_survives_a_later_process(self):
+        self._post(9)
+        self._fake_recover("bbbb3344")
+        self.S.recover_md5_lazy(self.con, 9, "https://i.pximg.net/x.jpg")
+        # a fresh module (as after a restart) must still report the badge
+        del sys.modules["search"]
+        S2 = importlib.import_module("search")
+        self.assertTrue(S2.is_md5_restored(self.con, 9))
+
+    def test_never_restored_post_is_not_marked(self):
+        self._post(10, md5="already")
+        self.assertFalse(self.S.is_md5_restored(self.con, 10))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

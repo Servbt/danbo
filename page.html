@@ -123,13 +123,14 @@ button{color:inherit}
    source. Sits bottom-right over the artwork, opposite the save badge and clear
    of the GIF/VIDEO marker in the top-left. */
 .restored-tag{position:absolute;right:6px;bottom:6px;z-index:1;display:inline-block;
-  padding:1px 4px;border:1px solid var(--acc);border-radius:3px;
+  padding:2px 7px;border:1px solid var(--acc);border-radius:4px;
   background:#181816e8;color:var(--acc);
-  font:700 9px/1.25 var(--mono);letter-spacing:.06em;pointer-events:none;
+  font:700 15px/1.3 var(--mono);letter-spacing:.07em;pointer-events:none;
   text-transform:uppercase}
-/* RESTORED-TAG: the detail page overlays the same pill on the image stage. */
-#vstage .restored-tag{right:10px;bottom:10px;font-size:10px;padding:2px 6px;
-  border-radius:4px;background:#211f1ee8}
+/* RESTORED-TAG: on the detail page it sits beside the title, not over the image. */
+#vtitle .restored-tag{position:static;display:inline-block;margin-left:10px;
+  padding:2px 7px;border-radius:4px;background:none;vertical-align:middle;
+  font:700 .62em/1.3 var(--mono);letter-spacing:.07em}
 .followbar{display:flex;gap:7px;overflow-x:auto;scrollbar-width:thin;padding:3px 2px}
 #followsec .follow-inner{display:flex;align-items:center;gap:14px;padding:9px 0;border-top:1px solid var(--edge)}
 #followsec .followbar{flex:1;min-width:0}
@@ -625,7 +626,6 @@ body[data-src-theme="rule34"]{
     <div class="vstage" id="vstage">
      <button class="varrow" id="vprev" type="button" aria-label="Previous post"><svg class="vicon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg></button>
      <img id="vimg" alt="">
-     <span class="restored-tag" id="vrestored" title="Image restored from source" hidden>R</span>
      <p class="vnotice" id="vnotice" role="status"></p>
      <button class="varrow" id="vnext" type="button" aria-label="Next post"><svg class="vicon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 5 7 7-7 7"/></svg></button>
     </div>
@@ -2018,8 +2018,7 @@ function renderView(p=posts[curIdx]){
  const postId=p.src_id??p.id;
  view.dataset.mediaSource=remote?p.source:'danbo';
  $('vsource').textContent=source+' / '+type;
- $('vtitle').textContent=p.title||'Post #'+postId;
- const vr=$('vrestored'); if(vr) vr.hidden=!p.restored;
+ $('vtitle').innerHTML=esc(p.title||'Post #'+postId)+(p.restored?'<span class="restored-tag" title="Image restored from source">R</span>':'');
  const tg=p.tags||[],cats=p.tagcats||[];
  const artists=tg.filter((_,i)=>cats[i]==='artist').map(t=>t.replace(/_/g,' '));
  $('vbyline').textContent=artists.length?'By '+artists.join(', '):p.author?(p.source==='rule34'?'Uploaded by ':'By ')+p.author:'';

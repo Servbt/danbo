@@ -141,6 +141,14 @@ button{color:inherit}
 .card-open{display:block;width:100%;border:0;background:none;padding:0;text-align:left;cursor:pointer}
 .card-media{position:relative;display:block;overflow:hidden;aspect-ratio:var(--ratio);border-radius:4px;background:var(--soft)}
 .card-media img{display:block;width:100%;height:100%;object-fit:cover;transition:transform .25s ease}
+/* UNAVAILABLE: a post whose image cannot be loaded at all (dead source, no
+   recoverable md5, deleted file). It still occupies its slot so the grid keeps
+   its shape, but says so instead of showing an empty grey box. */
+.card-media.gone{display:grid;place-items:center;background:var(--soft);
+ border:1px solid var(--edge);color:var(--dim)}
+.card-media.gone::before{content:"Image unavailable";font:600 10px/1.4 var(--mono);
+ letter-spacing:.06em;text-align:center;padding:0 8px;text-transform:uppercase;opacity:.75}
+.card-media.gone img{display:none}
 @media(hover:hover){.card-open:hover img{transform:scale(1.025)}.card-open:hover .card-title{color:var(--acc)}}
 .card-caption{display:block;padding:7px 38px 0 0}
 .card-title,.card-meta{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -228,6 +236,12 @@ img.viewer-preview{width:100%;height:100%}
 .vnotice{position:absolute;z-index:1;bottom:16px;left:50%;transform:translateX(-50%);
  margin:0;padding:7px 12px;border-radius:5px;background:#211f1ee8;color:#fff;font-size:.85rem;text-align:center}
 .vnotice:empty{display:none}
+/* UNAVAILABLE: the stage fills with a large centred notice when no rendition
+   of the image can be loaded, instead of a blank dark box with a small caption
+   at the bottom. */
+.vstage.gone::after{content:"Image unavailable";position:absolute;inset:0;
+ display:grid;place-items:center;font:600 .85rem/1.4 var(--mono);letter-spacing:.09em;
+ text-transform:uppercase;color:var(--v-muted);opacity:.85}
 .strip{display:flex;gap:7px;max-width:100%;overflow-x:auto;padding:11px 3px 5px;
  scrollbar-width:thin;scrollbar-color:var(--v-line) transparent;overscroll-behavior-x:contain}
 .strip:empty{display:none}
@@ -848,13 +862,26 @@ function previewUrl(p){
 
 function loadPreview(img,p){
  const url=previewUrl(p);
- if(!url)return;
+ if(!url){
+  /* UNAVAILABLE: nothing to load at all -- no recoverable md5 and no saved
+     copy. Mark the slot so it reads as unavailable, not as a blank tile. */
+  const shell=img.closest('.card-media');
+  if(shell)shell.classList.add('gone');
+  return;
+ }
  const fallback=p.thumb && imgUrl(p.thumb,p.id,'thumb');
+ const markGone=()=>{
+  const shell=img.closest('.card-media');
+  if(shell)shell.classList.add('gone');
+ };
  if(fallback && fallback!==url){
   img.onerror=()=>{
-   img.onerror=null;
-   if(img.getAttribute('src')===url)img.src=fallback;
+   img.onerror=markGone;
+   if(img.getAttribute('src')===url){img.src=fallback;return}
+   markGone();
   };
+ }else{
+  img.onerror=markGone;
  }
  img.src=url;
 }
@@ -1882,6 +1909,7 @@ function setStage(p){
  const key=JSON.stringify([p.id,url,video]);
  if(stage.dataset.media===key)return;
  stage.dataset.media=key;
+ stage.classList.remove('gone');
  notice.textContent='';
  const old=stage.querySelector('video');
  if(old){old.pause();old.remove()}
@@ -1912,7 +1940,8 @@ function setStage(p){
  vimg.alt=p.title||'Image for post '+(p.src_id||p.id);
  loadViewerImage(vimg,p,()=>{
   vimg.style.display='none';
-  notice.textContent='Image unavailable';
+  $('vstage').classList.add('gone');
+  notice.textContent='';
  });
 }
 
@@ -2339,8 +2368,9 @@ function fsSync(){
  }
  fsnotice.style.display='none';
  loadViewerImage(fsimg,p,()=>{
-  fsnotice.textContent='Image unavailable';
-  fsnotice.style.display='block';
+  fsimg.style.display='none';
+  fsnotice.textContent='';
+  fsimg.closest('.fs-stage,.fs-media')?.classList.add('gone');
  });
  fsFavSync();
 }

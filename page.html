@@ -120,11 +120,16 @@ button{color:inherit}
 .tile .vbadge,.media-badge{position:absolute;top:7px;left:7px;background:#181816e8;color:white;
   border-radius:3px;font:600 10px/1.4 var(--sans);letter-spacing:.07em;padding:3px 6px;pointer-events:none}
 /* RESTORED-BADGE: marks a post whose md5 danbooru censored and the app rebuilt
-   from the source. Deliberately small — it is a note, not a label. */
-.restored-badge{position:absolute;top:7px;right:7px;width:16px;height:16px;display:grid;
+   from the source. Deliberately small — it is a note, not a label. Sits
+   top-LEFT: the top-right corner already belongs to .save-badge, which would
+   paint over it. */
+.restored-badge{position:absolute;top:7px;left:7px;width:16px;height:16px;display:grid;
   place-items:center;border-radius:3px;background:var(--acc);color:#fff;
-  font:700 10px/1 var(--sans);pointer-events:none;box-shadow:0 1px 3px #0008}
-.card-media .restored-badge,.strip .restored-badge{right:5px;top:5px;width:14px;height:14px;font-size:9px}
+  font:700 10px/1 var(--sans);pointer-events:none;box-shadow:0 1px 3px #0008;z-index:1}
+.card-media .restored-badge,.strip .restored-badge{left:5px;top:5px;width:14px;height:14px;font-size:9px}
+/* When a media badge (GIF / VIDEO) is present it owns the top-left corner, so
+   the R steps aside to the top-right where nothing occupies it. */
+.card-media:has(.media-badge) .restored-badge{left:auto;right:5px}
 /* RESTORED-BADGE: the detail page spells it out instead of showing a letter. */
 .vrestored{display:inline-flex;align-items:center;gap:6px;margin:8px 0 0;
   font:600 .72rem/1 var(--sans);letter-spacing:.06em;text-transform:uppercase;
@@ -2236,12 +2241,13 @@ function buildStrip(){
      shown, and the Hide unavailable filter removes it. */
   if(!p.thumb && !p.original && !p.sample)button.classList.add('gone');
   else img.onerror=()=>button.classList.add('gone');
+  button.append(img);
   if(p.restored){
    const r=document.createElement('span');
    r.className='restored-badge';r.title='Image restored from source';r.textContent='R';
    button.style.position='relative';button.append(r);
   }
-  button.append(img);fragment.append(button);
+  fragment.append(button);
  });
  strip.append(fragment);
  const current=strip.children[curIdx];

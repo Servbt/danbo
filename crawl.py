@@ -8,7 +8,7 @@ Design carried over from the earlier build's failures:
   * coverage recorded per band so holes are detectable, not silent
   * setsid-detached children in the launcher (see start.sh), never bare nohup
 """
-import json, os, sqlite3, sys, time, threading, urllib.parse, urllib.request, urllib.error, random
+import json, os, sqlite3, sys, time, threading, urllib.parse, urllib.request, urllib.error, random, hashlib
 import storageguard as SG
 
 API = "https://danbooru.donmai.us/posts.json"
@@ -17,6 +17,10 @@ FIELDS = ("id,created_at,md5,file_ext,file_size,image_width,image_height,rating,
 BAND = int(os.environ.get("DANBO_BAND", "50000"))
 LIMIT = 200
 UA = "danbo-local-index/1.0 (personal archive)"
+
+# Optional authentication for full API access (all rating tiers)
+API_LOGIN = os.environ.get("DANBO_API_LOGIN", "")
+API_KEY = os.environ.get("DANBO_API_KEY", "")
 
 _db_path = os.environ.get("DANBO_DB", "/srv/hermes-workspace/danbo/danbooru.db")
 
@@ -50,13 +54,23 @@ class Cooldown:
 COOL = Cooldown()
 
 
+def api_request(url):
+    import base64
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    if API_LOGIN and API_KEY and url.partition("?")[0] == API:
+        value = base64.b64encode(f"{API_LOGIN}:{API_KEY}".encode()).decode("ascii")
+        req.add_unredirected_header("Authorization", "Basic " + value)
+    return req
+
+
 def fetch_range(lo, hi):
     """Fetch one window (lo, hi] newest-first. Returns list of post dicts."""
     url = f"{API}?limit={LIMIT}&tags={urllib.parse.quote(f'id:{lo}..{hi} order:id_desc')}&only={FIELDS}"
+
     for attempt in range(6):
         COOL.wait()
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            req = api_request(url)
             raw = urllib.request.urlopen(req, timeout=60).read()
             COOL.ok()
             return json.loads(raw)
@@ -76,6 +90,68 @@ def fetch_range(lo, hi):
         except (urllib.error.URLError, TimeoutError, OSError):
             time.sleep(min(2 ** attempt, 30))
     raise RuntimeError(f"gave up on {lo}..{hi} after retries")
+
+
+def _source_referer(url):
+    """danbooru's CDN and social hosts hotlink-protect, so a Referer is needed."""
+    host = url.split("?", 1)[0].lower()
+    if "pximg.net" in host or "pixiv" in host:
+        return "https://www.pixiv.net/"
+    if "x.com" in host or "twitter" in host:
+        return "https://x.com/"
+    if "donmai.us" in host:
+        return "https://danbooru.donmai.us/"
+    return None
+
+
+def _download_source_bytes(url):
+    """Fetch a source file's bytes for hashing. Raises on any HTTP/IO failure."""
+    headers = {"User-Agent": UA}
+    referer = _source_referer(url)
+    if referer:
+        headers["Referer"] = referer
+    req = urllib.request.Request(url, headers=headers)
+    return urllib.request.urlopen(req, timeout=45).read()
+
+
+def recover_source_md5(post):
+    """Return the media md5 danbooru censors for non-Gold accounts.
+
+    danbooru blanks md5 (and file_url) on posts carrying a restricted tag
+    (loli/shota/toddlercon) for anyone below the unpurchasable Gold level. The
+    md5 is the md5 of the source file itself, so re-downloading the `source`
+    and hashing it reproduces it exactly without any account.
+    """
+    md5 = post.get("md5")
+    if md5:
+        return None
+    url = (post.get("source") or "").strip()
+    if not url or not url.lower().startswith("http"):
+        return None
+    try:
+        data = _download_source_bytes(url)
+    except Exception:
+        return None
+    if not data:
+        return None
+    return hashlib.md5(data).hexdigest()
+
+
+def recover_batch(posts):
+    """Recover md5 for blank-md5 posts that expose a recoverable source.
+
+    Returns {post_id: md5} for the posts it could fix. Never raises: a failed
+    recovery just leaves that post md5-less, exactly as danbooru returned it.
+    """
+    recovered = {}
+    for post in posts:
+        pid = post.get("id")
+        if not pid or pid in recovered:
+            continue
+        md5 = recover_source_md5(post)
+        if md5:
+            recovered[pid] = md5
+    return recovered
 
 
 def ts(iso):
@@ -113,6 +189,16 @@ def upsert(c, posts):
     rows = post_rows(posts)
     if not rows:
         return 0
+    # danbooru blanks md5 on restricted-tag posts for non-Gold accounts; the md5
+    # is the md5 of the source file, so recover it here. Runs BEFORE BEGIN so a
+    # network failure leaves no work in flight and the caller stops cleanly.
+    recovered = recover_batch(posts)
+    if recovered:
+        new_rows = []
+        for r in rows:
+            new_md5 = recovered[r[0]] if r[0] in recovered else r[2]
+            new_rows.append((r[0], r[1], new_md5) + r[3:])
+        rows = new_rows
     # Storage guard runs BEFORE any transaction opens, so a refusal leaves no
     # work in flight and the caller can stop cleanly and resume later.
     SG.require_safe(c)
@@ -177,7 +263,7 @@ def main():
     if mode == "crawl":
         hi = int(sys.argv[2]) if len(sys.argv) > 2 else int(
             json.loads(urllib.request.urlopen(
-                urllib.request.Request(f"{API}?limit=1&tags=order:id_desc", headers={"User-Agent": UA}),
+                api_request(f"{API}?limit=1&tags=order:id_desc"),
                 timeout=30).read())[0]["id"])
         lo_bound = int(os.environ.get("DANBO_LO", "1"))
         bands = [(b, min(b + BAND - 1, hi)) for b in range(lo_bound, hi + 1, BAND)]

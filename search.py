@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""danbo search layer — query parsing, rank-first execution, URL derivation.
-
-The rank-first strategy is the key optimisation carried over from the earlier
-build: instead of letting SQLite sort every match (17-36s on a common tag), we
-walk the score index in order and test FTS membership per row, stopping at the
-limit. Measured 1579ms -> 3ms on the 1girl tag at 137k posts.
-"""
+"""Search compact sort keys when built, with a legacy fallback for new databases."""
 import random, re, sqlite3, time
 
 RATINGS = {"g": "g", "s": "s", "q": "q", "e": "e"}
@@ -199,21 +193,7 @@ def search(con, q, sort=None, page=0, limit=None, anim=None):
                      % (int(time.time()) - 14 * 86400))
     extra = (" AND " + " AND ".join(where)) if where else ""
     off = max(0, int(page)) * LIM
-    # Time-range ordering needs picking by window width, not a blanket rule.
-    # Measured on 3.4M posts, score-ordered rank-first walk:
-    #   1y 14ms · 3m 9ms · 1m 99ms · 1w 688ms · 1d 16526ms
-    # The cost is skipping high-score posts that fall outside the window, so a
-    # narrow window must be driven by created_at instead. Wide windows keep the
-    # requested sort (score/favourites), narrow ones fall back to date order.
-    # NARROW-90D: 1d/1w/1m/3m all sort by created_at (9-99ms measured); only
-    # wider windows keep the score walk, which stays cheap once the window is
-    # large enough that most high-score posts qualify anyway.
-    NARROW = 90 * 86400
-    age_active = bool(filt.get("age")) and filt["age"] not in ("any", "all", "0", "")
-    if age_active and order in ("score", "fav", "hot"):
-        cutoff_ts = age_cutoff(filt["age"])
-        if cutoff_ts and (time.time() - cutoff_ts) <= NARROW:
-            order = "date"
+    age_active = bool(age_cutoff(age))
     # HOT-RANK: Danbooru's order:rank formula, taken from its own source
     # (app/models/post.rb, the "rank" case):
     #     log(3, score) + (epoch(created_at) - epoch('2005-05-24')) / 35000
@@ -313,6 +293,41 @@ def search(con, q, sort=None, page=0, limit=None, anim=None):
         order_map = {pid: i for i, pid in enumerate(picks)}
         rows.sort(key=lambda r: order_map.get(r[0], 1 << 30))
         return rows, (time.time() - t0) * 1000, "random-window"
+
+    # Rank compact metadata first. Never load full tags or source URLs for
+    # discarded hits. The legacy path below works before the online build finishes.
+    if con.execute("SELECT 1 FROM meta WHERE k='rank_ready' AND v='1'").fetchone():
+        descending = order not in ("old", "date_asc")
+        if order in ("id", "new", "old") and not extra:
+            sql = "SELECT rowid FROM posts_fts WHERE posts_fts MATCH ? ORDER BY rowid "
+            sql += "DESC" if descending else "ASC"
+            bind = [expr]
+        else:
+            # Narrow the FTS range while retaining the exact date predicate.
+            cut = age_cutoff(age)
+            if order == "hot":
+                cut = max(cut or 0, int(time.time()) - 14*86400 - 1)
+            band, bind = "", [expr]
+            if cut:
+                lo, hi = con.execute("SELECT min(id),max(id) FROM posts WHERE created_at>=?", (cut,)).fetchone()
+                if lo is None:
+                    return [], (time.time()-t0)*1000, "empty-window"
+                band = " AND posts_fts.rowid BETWEEN ? AND ?"
+                bind.extend([lo, hi])
+            rank = order_sql
+            if order in ("id", "new", "old"):
+                rank = "posts_fts.rowid " + ("DESC" if descending else "ASC")
+            sql = ("SELECT p.id FROM posts_fts CROSS JOIN post_rank p ON p.id=posts_fts.rowid "
+                   "WHERE posts_fts MATCH ?" + band + extra + " ORDER BY " + rank)
+            bind.extend(args)
+        ids = [r[0] for r in con.execute(sql+" LIMIT ? OFFSET ?", bind+[LIM,off])]
+        rows = []
+        if ids:
+            positions = {pid:i for i,pid in enumerate(ids)}
+            rows = con.execute(f"SELECT {COLS} FROM posts p WHERE p.id IN ("
+                               + ",".join("?"*len(ids))+")",ids).fetchall()
+            rows.sort(key=lambda r:positions[r[0]])
+        return rows, (time.time()-t0)*1000, "compact"
 
     # Orders that map to an existing index, so they can be walked rank-first.
     # `random` is handled above: it must consider a sample, not a sorted walk.

@@ -8,7 +8,7 @@ tier. Rebuilt from a fresh schema after the original project's code was lost.
 
 - **`danbooru.db`** — SQLite archive of post metadata + FTS5 tag index
 - **`crawl.py`** — resumable id-band crawler against the public API
-- **`search.py`** — query parser + rank-first search + CDN URL derivation
+- **`search.py`** — query parser + compact ranking + CDN URL derivation
 - **`tags.py`** — autocomplete dictionary builder (API list + local recount)
 - **`app.py`** — the web UI/API, stdlib only, no external dependencies
 - **`start.sh`** — start / stop / status
@@ -32,6 +32,22 @@ http://127.0.0.1:8790/?k=<DANBO_TOKEN>
 
 `/healthz` is deliberately unauthenticated so a watchdog can probe it without
 the token. Everything else (UI, `/api/*`, `/img`) is gated.
+
+## Search performance
+
+Run `DANBO_DB=/path/to/danbooru.db python3 build_rank.py` with the app's
+SQLite runtime once per database. It builds a compact table of sort keys in
+small batches and resumes from the last completed ID. SQLite triggers maintain
+the keys during subsequent imports. Search uses the fallback path until the
+build verifies the row count. For tagged searches, the compact path ranks all
+matches and loads full records for just the requested page.
+
+Search pages and totals can be reused for 45 seconds. Random results bypass
+the page cache. Favorites are resolved from current membership on the server.
+Rule34 time windows rank groups of up to four consecutive upstream pages.
+The grid requests `progressive=1` and accepts an optional first line of
+thumbnail references before the final JSON result. Ordinary API clients
+continue to receive a single JSON document by default.
 
 ## Search syntax
 

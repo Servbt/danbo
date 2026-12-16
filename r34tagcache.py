@@ -357,6 +357,8 @@ def drain_queue(max_items=40, delay=0.35, timeout=15):
         return 0
     done = 0
     for (name,) in rows:
+        if not _allow():
+            break
         try:
             cat = _fetch_one(name, timeout=timeout)
         except Exception:
@@ -400,14 +402,16 @@ def start_worker(max_pages=60):
 
     def run():
         try:
-            # Queue first: these are the tags a real post is showing right now.
-            for _ in range(40):
-                n = drain_queue(max_items=40)
-                if not n:
-                    break
-            harvest(max_pages=max_pages)
+            drain_queue(max_items=8)
+            harvest(max_pages=max_pages, delay=2.5)
         except Exception as e:
             _STATE["last_error"] = str(e)
+        while True:
+            time.sleep(20)
+            try:
+                drain_queue(max_items=8)
+            except Exception as e:
+                _STATE["last_error"] = str(e)
 
     threading.Thread(target=run, name="r34-tagcat", daemon=True).start()
     return True

@@ -744,16 +744,36 @@ const cache=new Map();
 
 const imgUrl=(u,id,kind)=>'/img?u='+encodeURIComponent(u||'')+(id?'&id='+id:'')+(kind?'&c='+encodeURIComponent(kind):'')+K;
 const esc=s=>(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-async function api(path, timeoutMs){
+async function api(path, timeoutMs, ctl=new AbortController()){
  busy(1);
  // A fetch with no timeout can hang forever, leaving `loading` stuck true and
  // every later run() returning at the guard — the UI looks dead until reload.
  // Every request is bounded and always settles.
- const ctl = new AbortController();
  const t = setTimeout(()=>ctl.abort(), timeoutMs||20000);
  try{
   const r = await fetch(path+(path.includes('?')?'&':'?')+'k='+encodeURIComponent(TOK||''),
                         {signal:ctl.signal});
+  if(r.body && r.headers.get('Content-Type')?.startsWith('application/x-ndjson')){
+   const reader=r.body.getReader(), decoder=new TextDecoder();
+   let text='', started=false;
+   while(true){
+    const {done,value}=await reader.read();
+    text+=decoder.decode(value,{stream:!done});
+    const end=text.indexOf('\n');
+    if(!started && end>=0){
+     const first=JSON.parse(text.slice(0,end));
+     text=text.slice(end+1);
+     started=true;
+     if(!ctl.signal.aborted){
+      for(const [id,url] of first.previews){
+       const img=new Image();
+       img.src=imgUrl(url,id,'thumb720');
+      }
+     }
+    }
+    if(done)return JSON.parse(text);
+   }
+  }
   try{return await r.json()}catch(e){return {error:'bad response ('+r.status+')'}}
  }catch(e){
   return {error: e.name==='AbortError' ? 'request timed out' : ('network: '+e.message)}
@@ -797,10 +817,36 @@ function updateCollectionHeading(){
  $('followsec').style.display=!saved && src==='danbo' && !q.value.trim() && follows.length?'':'none';
 }
 
-let pendingSearch=null;
+let gridRequest=null, gridVersion=0;
+async function updateMissing(items,version){
+ let waiting=items.filter(p=>p.checking);
+ for(const delay of [600,1500,3500,7000,12000,20000]){
+  if(!waiting.length||version!==gridVersion)return;
+  await new Promise(resolve=>setTimeout(resolve,delay));
+  if(version!==gridVersion)return;
+  const data=await api('/api/grid-updates?ids='+waiting.map(p=>p.id).join(','));
+  if(version!==gridVersion||!data?.pending)return;
+  for(const row of data.posts){
+   const p=waiting.find(it=>it.id===row.id);
+   if(!p)continue;
+   Object.assign(p,row,{thumb:row.thumb360,checking:false,recovery_candidate:true});
+   const shell=g.querySelector('.heart[data-id="'+p.id+'"]')?.closest('.card')?.querySelector('.card-media');
+   if(shell){
+    shell.classList.remove('gone');
+    loadPreview(shell.querySelector('img'),p);
+   }
+   if(viewerPost===p){recoveryCheck=null;renderView(p)}
+  }
+  waiting=waiting.filter(p=>data.pending.includes(p.id));
+ }
+}
+
 async function run(reset,noPush){
  syncHeader();
- if(loading){if(reset)pendingSearch={noPush};return}
+ if(loading&&!reset)return;
+ if(reset){gridVersion++;gridRequest?.abort()}
+ const request=gridRequest=new AbortController();
+ const version=gridVersion;
  loading=true;
  busy(1);
  // Don't blank the grid before the data arrives — a slow request would leave the
@@ -813,8 +859,10 @@ async function run(reset,noPush){
   // failure never skips a page — but use this value for BOTH the cache key and
   // the request, which is what was previously going out of step.
   const requestedPage=reset?0:page;
-  const ck=[src,viewMode,q0,sortEl.value,n,requestedPage,noAI,ageEl.value,animFilter].join('|');
-  let d=cache.get(ck);
+  const ck=[src,viewMode,q0,sortEl.value,n,requestedPage,noAI,ratingEl.value,ageEl.value,animFilter].join('|');
+  const reusable=sortEl.value!=='random'&&!q0.includes('order:random');
+  const hit=reusable&&cache.get(ck);
+  let d=hit&&Date.now()-hit.time<45000?hit.data:null;
   if(!d){
    const base=viewMode==='favs'?'/api/favs':'/api/search';
    // the time window comes from the shared #age control; rule34 maps its
@@ -828,10 +876,14 @@ async function run(reset,noPush){
    // Favourites are instead filtered on the client in render(), which is exact
    // and instant because the rows are already in hand.
    const animQ=(src!=='rule34'&&animFilter&&viewMode!=='favs')?`&anim=${animFilter}`:'';
-   d=await api(`${base}?q=${encodeURIComponent(q0)}&sort=${sortEl.value}&page=${requestedPage}&n=${n}&src=${src}${extra}${animQ}`);
-   if(d && !d.error) cache.set(ck,d);
+   d=await api(`${base}?q=${encodeURIComponent(q0)}&sort=${sortEl.value}&page=${requestedPage}&n=${n}&src=${src}${extra}${animQ}&progressive=1`,20000,request);
+   if(request!==gridRequest)return;
+   if(reusable&&d&&!d.error){
+    cache.set(ck,{data:d,time:Date.now()});
+    if(cache.size>48)cache.delete(cache.keys().next().value);
+   }
   }
-  if(pendingSearch)return;
+  if(request!==gridRequest)return;
   updateCollectionHeading();
   if(!d || d.error){
    const why = (d && d.error) ? d.error : 'no response';
@@ -858,13 +910,26 @@ async function run(reset,noPush){
   // note: we only remember the grid AFTER it is repopulated (below), never an
   // empty transient state
   const beforeCount=posts.length;
-  (d.posts||[]).forEach(p=>{if(ids.has(p.id))return;
+  const fresh=[];
+  for(const p of d.posts||[]){
+   if(ids.has(p.id))continue;
    // ANIM-CLIENT: favourites are filtered here rather than on the server, so a
    // tap is instant and pages of the merged store stay full. ext is already on
    // every row.
-   if(viewMode==='favs'&&animFilter&&!matchesAnim(p))return;
+   if(viewMode==='favs'&&animFilter&&!matchesAnim(p))continue;
    ids.add(p.id);posts.push(p);
-   if(p.fav)favSet.add(p.id);g.appendChild(card(p))});
+   if(p.fav)favSet.add(p.id);
+   fresh.push(p);
+  }
+  // Let the first visible rows paint and start fetching before building the rest.
+  for(let i=0;i<fresh.length;i+=20){
+   if(i)await new Promise(resolve=>setTimeout(resolve,16));
+   if(request!==gridRequest)return;
+   const fragment=document.createDocumentFragment();
+   for(const p of fresh.slice(i,i+20))fragment.appendChild(card(p));
+   g.appendChild(fragment);
+  }
+  updateMissing(fresh,version);
   // Nothing new arrived on a scroll load -> we are at the end. Stop requesting
   // further pages; otherwise every scroll event re-fetches the same page.
   if(!reset && posts.length===beforeCount) atEnd=true;
@@ -890,11 +955,12 @@ async function run(reset,noPush){
  }finally{
   // ALWAYS release the guard, even on an unexpected throw. Leaving it set is
   // what made every later dropdown change do nothing.
-  loading=false;
   busy(-1);
-  if(pendingSearch){
-   const next=pendingSearch;pendingSearch=null;run(true,next.noPush);
-  }else applyTheme();
+  if(request===gridRequest){
+   gridRequest=null;
+   loading=false;
+   applyTheme();
+  }
  }
 }
 

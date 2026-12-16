@@ -11,6 +11,10 @@ Feature set rebuilt from the owner's previous UI:
 """
 import hashlib, json, os, random, re, sqlite3, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 import random as RND
+from collections import OrderedDict
+import select
+import socket
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.client import HTTPException
 from contextlib import closing
@@ -212,19 +216,89 @@ def pixiv_artwork_url(src):
     return f"https://www.pixiv.net/artworks/{art}#{page}"
 
 
-def post_payload(con, r, favs, big=False, follows=None):
+_pages = OrderedDict()
+_totals = OrderedDict()
+_grid_lock = threading.Lock()
+_jobs = set()
+_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="grid")
+
+
+def search_page(con, query, sort, page, per, anim, preview=None):
+    key = (DB, query, sort, page, per, anim)
+    reusable = sort != "random" and "order:random" not in query
+    if reusable:
+        with _grid_lock:
+            hit = _pages.get(key)
+            if hit and time.monotonic()-hit[0] < 45:
+                _pages.move_to_end(key)
+                return hit[1]
+    rows, _, strategy = S.search(con, query, sort=sort, page=page, limit=per, anim=anim)
+    if preview and rows:
+        preview(rows[:12])
+    total, capped = None, False
+    if query.strip() or anim:
+        count_key = (DB, query, anim)
+        with _grid_lock:
+            previous = _totals.get(count_key)
+        if previous and time.monotonic()-previous[0]<45:
+            total, capped = previous[1:]
+        else:
+            try:
+                total, capped = S.count(con, query, anim=anim)
+            except sqlite3.Error as e:
+                if getattr(e,"sqlite_errorcode",None) == sqlite3.SQLITE_INTERRUPT:
+                    raise
+            else:
+                if strategy=="compact":
+                    with _grid_lock:
+                        _totals[count_key] = (time.monotonic(), total, capped)
+                        while len(_totals)>128:
+                            _totals.popitem(last=False)
+    result = (rows, strategy, total, capped)
+    if reusable and strategy in ("compact", "index-scan"):
+        with _grid_lock:
+            _pages[key] = (time.monotonic(), result)
+            while len(_pages)>96:
+                _pages.popitem(last=False)
+    return result
+
+
+def enqueue_source(pid, source):
+    # One bounded queue per app. No network work on the response thread.
+    with _grid_lock:
+        if pid in _jobs:
+            return True
+        if len(_jobs)>=64:
+            return False
+        _jobs.add(pid)
+
+    def work():
+        try:
+            if S.recover_md5_lazy(db(), pid, source):
+                with _grid_lock:
+                    _pages.clear()
+        finally:
+            close_db()
+            with _grid_lock:
+                _jobs.discard(pid)
+    _workers.submit(work)
+    return True
+
+
+def post_payload(con, r, favs, big=False, follows=None, light=False):
     """One post's full payload, including per-tag categories and all URLs."""
     md5 = r[2]
     saved = not md5 and FS.local(str(r[0]), "original")
+    checking = False
     if not saved and not md5 and (r[10] or "").strip().lower().startswith("https://"):
-        md5 = S.recover_md5_lazy(con, r[0], r[10])
+        checking = enqueue_source(r[0], r[10])
     ur = S.urls(md5, r[3], r[5], r[6]) or {}
     marked = S.is_md5_restored(con, r[0])
     restored = recovery.badge(con, r[0], md5, r[3], r[4], r[5], r[6], marked, r[0] in favs)
     if saved:
         ur = {"original": "saved", "thumb720": "saved", "thumb360": "saved",
               "sample": "saved.webm" if r[3] == "zip" else "saved"}
-    tags = (r[11] or "").split()
+    tags = [] if light else (r[11] or "").split()
     cats = tag_cats(con, tags)
     fset = follows if follows is not None else set()
     return {
@@ -236,7 +310,7 @@ def post_payload(con, r, favs, big=False, follows=None):
         # PIXIV-SOURCE-LINK-PAYLOAD: when the source is a bare Pixiv CDN image,
         # give the UI the artwork page instead so the link is worth clicking.
         "source_page": pixiv_artwork_url(r[10] or ""),
-        "restored": restored, "recovery_candidate": marked,
+        "restored": restored, "recovery_candidate": marked, "checking": checking,
         "tagcats": [cats.get(t, "general") for t in tags],
         "thumb": ur.get("thumb720" if big else "thumb360") or ur.get("thumb180") or "",
         "thumb720": ur.get("thumb720") or "",
@@ -436,6 +510,19 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(STATS))
 
         # ---- favourites ----
+        if u.path == "/api/grid-updates":
+            ids = [int(i) for i in p.get("ids", [""])[0].split(",")[:100]
+                   if re.fullmatch("[0-9]{1,16}", i)]
+            con = db()
+            updates = []
+            with _grid_lock:
+                pending = _jobs.intersection(ids)
+            for pid in ids:
+                row = con.execute(f"SELECT {S.COLS} FROM posts p WHERE id=? AND md5 IS NOT NULL",
+                                  (pid,)).fetchone()
+                if row and row[2]:
+                    updates.append(dict(id=pid, **S.urls(row[2],row[3],row[5],row[6])))
+            return self._send(200, json.dumps(dict(posts=updates, pending=list(pending))))
         if u.path == "/api/recovery/favorites":
             try:
                 reports = recovery.review(db())
@@ -588,6 +675,32 @@ class H(BaseHTTPRequestHandler):
                      "source": "pixiv"}))
 
         if u.path in ("/api/search", "/api/favs"):
+            streaming = False
+
+            def chunk(data):
+                raw = (json.dumps(data)+"\n").encode()
+                self.wfile.write(("%x\r\n" % len(raw)).encode()+raw+b"\r\n")
+
+            def preview(rows):
+                nonlocal streaming
+                urls = [(r[0], S.urls(r[2],r[3],r[5],r[6])["thumb720"])
+                        for r in rows if r[2]]
+                if not urls:
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type","application/x-ndjson")
+                self.send_header("Transfer-Encoding","chunked")
+                self.send_header("Cache-Control","private, no-store, no-transform")
+                self.end_headers()
+                streaming = True
+                chunk({"previews":urls})
+
+            def finish(data):
+                if streaming:
+                    chunk(data)
+                    self.wfile.write(b"0\r\n\r\n")
+                else:
+                    self._send(200,json.dumps(data))
             try:
                 query = p.get("q", [""])[0]
                 # An explicit `order:` in the query wins over the dropdown, which
@@ -646,18 +759,25 @@ class H(BaseHTTPRequestHandler):
                     anim = (p.get("anim", [""])[0] or "").lower()
                     if anim not in ("only", "none"):
                         anim = None
-                    rows, _, strat = S.search(con, query, sort=sort, page=page,
-                                              limit=per, anim=anim)
-                    if query.strip() or anim:
+                    progressive = self.command == "GET" and p.get("progressive") == ["1"]
+                    def disconnected():
+                        # A client can change filters mid-query. Never consume a
+                        # pipelined HTTP request while checking for a closed socket.
                         try:
-                            total, capped = S.count(con, query, anim=anim)
-                        except Exception:
-                            total, capped = None, False
-                fs = follow_set(con)
-                # The grid needs a thumbnail, not all 70 tags — sending full
-                # payloads cost 64KB per page. The viewer fetches the full
-                # record when a post is actually opened.
+                            if select.select([self.connection], [], [], 0)[0]:
+                                return not self.connection.recv(1, socket.MSG_PEEK)
+                        except OSError:
+                            return True
+                        return False
+
+                    con.set_progress_handler(disconnected, 50000)
+                    try:
+                        rows, strat, total, capped = search_page(
+                            con, query, sort, page, per, anim, preview if progressive else None)
+                    finally:
+                        con.set_progress_handler(None, 0)
                 light = p.get("light", ["1"])[0] != "0"
+                fs = set() if light else follow_set(con)
                 payload = []
                 for r in rows:
                     if r and r[0] == "__remote__":
@@ -666,7 +786,7 @@ class H(BaseHTTPRequestHandler):
                         pl["remote"] = True
                         payload.append(pl)
                         continue
-                    pl = post_payload(con, r, favs, follows=fs)
+                    pl = post_payload(con, r, favs, follows=fs, light=light)
                     if light:
                         pl.pop("tags", None)
                         pl.pop("tagcats", None)
@@ -675,15 +795,18 @@ class H(BaseHTTPRequestHandler):
                         pl.pop("source_safe", None)
                         pl.pop("follows", None)
                     payload.append(pl)
-                return self._send(200, json.dumps({
+                return finish({
                     "posts": payload, "returned": len(payload), "page": page,
                     "total": total, "capped": capped,
                     "ms": (time.time() - t0) * 1000, "strategy": strat,
-                    "archive": STATS.get("posts", 0), "stats": STATS}))
+                    "archive": STATS.get("posts", 0), "stats": STATS})
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+                return
             except Exception as e:
-                return self._send(200, json.dumps({"error": str(e), "posts": [], "returned": 0,
+                return finish({"error": str(e), "posts": [], "returned": 0,
                                                    "page": 0, "ms": 0, "strategy": "error",
-                                                   "archive": STATS.get("posts", 0)}))
+                                                   "archive": STATS.get("posts", 0)})
 
         # ---- single post (post view deep link) ----
         if u.path == "/api/post":
@@ -1148,14 +1271,13 @@ class H(BaseHTTPRequestHandler):
             # named explicitly so the UI can select it when opening Favourites.
             merged.sort(key=lambda x: x[0], reverse=True)
         elif so in ("score", "fav", "date", "date_asc", "id", "old"):
-            keys = {}
+            table = "post_rank" if con.execute(
+                "SELECT 1 FROM meta WHERE k='rank_ready' AND v='1'").fetchone() else "posts"
+            keys = {("l",pid):(score,favs,created) for pid,score,favs,created in con.execute(
+                f"SELECT f.post_id,p.score,p.favs,p.created_at FROM favorites f "
+                f"LEFT JOIN {table} p ON p.id=f.post_id")}
             for _ts, kind, item in merged:
-                if kind == "local":
-                    r = con.execute(
-                        "SELECT score, favs, created_at FROM posts WHERE id=?",
-                        (item,)).fetchone()
-                    keys[("l", item)] = (r or (0, 0, 0))
-                else:
+                if kind == "remote":
                     uid, payload = item
                     try:
                         pj = json.loads(payload or "{}")

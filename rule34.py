@@ -15,6 +15,8 @@ No crawling and no local storage: this is a search pass-through.
 """
 
 import json
+import threading
+from collections import OrderedDict
 import re
 import os
 import time
@@ -263,6 +265,10 @@ def _creds():
     return k, u
 
 
+_responses = OrderedDict()
+_response_lock = threading.Lock()
+
+
 def search(tags, page=0, limit=42, sort="", timeout=25):
     """Search posts. `page` is 0-based; upstream calls it `pid`."""
     k, u = _creds()
@@ -280,19 +286,27 @@ def search(tags, page=0, limit=42, sort="", timeout=25):
     req = urllib.request.Request(BASE + "?" + q, headers={"User-Agent": UA})
 
     # RETRY-EMPTY: throttling shows up as an empty body, not an HTTP error.
-    raw = b""
+    # Windowed sorts share the same upstream date pages. Keep only validated
+    # responses in RAM and reapply the local category cache on every request.
+    cache_key = (tag_q, p, limit)
+    reusable = "sort:random" not in tag_q
+    with _response_lock:
+        hit = _responses.get(cache_key) if reusable else None
+    raw = hit[1] if hit and time.monotonic()-hit[0]<45 else b""
+    cached = bool(raw)
     last_err = None
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read()
-        except Exception as e:
-            last_err = e
-            raw = b""
-        if raw.strip():
-            break
-        # back off before trying again; rule34's limit is per minute
-        time.sleep(1.2 * (attempt + 1))
+    if not cached:
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    raw = r.read()
+            except Exception as e:
+                last_err = e
+                raw = b""
+            if raw.strip():
+                break
+            if attempt < 2:
+                time.sleep(1.2 * (attempt + 1))
 
     if not raw.strip():
         # EMPTY-VS-THROTTLE: rule34 answers 200 with an empty body in two very
@@ -328,6 +342,11 @@ def search(tags, page=0, limit=42, sort="", timeout=25):
         raise Rule34Error("unexpected response type")
 
     posts = [x for x in (_post(r) for r in data) if x]
+    if reusable and not cached and len(raw)<1024*1024:
+        with _response_lock:
+            _responses[cache_key] = (time.monotonic(),raw)
+            while len(_responses)>32:
+                _responses.popitem(last=False)
 
     # VIEWER-SORTS: attach categories only. The client orders tags with one
     # ORDER map for both sources, so sorting here would apply a second, different
@@ -339,16 +358,7 @@ def search(tags, page=0, limit=42, sort="", timeout=25):
     all_tags = [t for x in posts for t in x["tags"]]
     if all_tags:
         uniq = list(dict.fromkeys(all_tags))
-        single = (limit <= 1)          # one post (the viewer hydrating it)
-        try:
-            if single:
-                # A single post is one deliberate open, not a scroll: give it a
-                # bigger gap-fill budget so its identity tags are all resolved.
-                cats = TC.resolve(uniq, max_lookups=30)
-            else:
-                cats = TC.resolve(uniq, max_lookups=8)
-        except Exception:
-            cats = TC.lookup(uniq)
+        cats = TC.lookup(uniq)
         # PERSIST-QUEUE: anything still unresolved goes to the background worker
         # rather than being silently dropped. A tag-rich post becomes fully
         # grouped shortly after opening, and stays correct on later views.
@@ -470,7 +480,11 @@ def search_range(tags, page=0, limit=42, sort="", exclude_ai=False,
     # "top scored in that window" — the best-scoring posts may be further back.
     # Collect a deeper pool so the sort has real candidates, still bounded.
     want = limit if (not asked or asked == "date") else min(limit * 4, 400)
-    while len(out) < want and pages < 6:
+    # Adjacent result pages slice the same ranked group without overlap.
+    group = max(1, want // limit)
+    offset = (p % group) * limit
+    p -= p % group
+    while len(out) < want and pages < group and p <= MAX_PAGE:
         d = search(q_tags, page=p, limit=limit, sort=eff_sort, timeout=timeout)
         batch = d.get("posts") or []
         if not batch:
@@ -486,12 +500,12 @@ def search_range(tags, page=0, limit=42, sort="", exclude_ai=False,
             out.append(x)
             if len(out) >= want:
                 break
-        oldest = min((x.get("_change") or 0) for x in batch if x.get("_change"))
+        oldest = min((x["_change"] for x in batch if x.get("_change")), default=0)
         if oldest and oldest < cutoff:
             break
         p += 1
 
-    keep = out[:limit]
+    keep = out
 
     # RANGE-KEEPS-SORT: order the collected window by what was requested. Only
     # rows already inside the window are considered, so this reorders a bounded
@@ -506,6 +520,7 @@ def search_range(tags, page=0, limit=42, sort="", exclude_ai=False,
         elif asked in ("new", "id"):
             keep.sort(key=lambda x: -(x.get("src_id") or 0))
 
+    keep = keep[offset:offset+limit]
     return {"posts": keep, "returned": len(keep), "total": None,
             "page": page, "source": "rule34", "window": window,
             "exclude_ai": bool(exclude_ai), "sorted_by": asked or "date"}

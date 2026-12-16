@@ -1,14 +1,8 @@
 #!/usr/bin/env python3
-"""Recover md5 that danbooru censors for non-Gold accounts.
+"""Check candidate hashes for posts missing original metadata.
 
-danbooru returns a blank md5 (and file_url) for posts carrying a restricted tag
-(loli/shota/toddlercon) from anyone below the (currently unpurchasable) Gold
-level. search.urls() builds every CDN image URL from md5, so a blank md5 means
-the post displays with no image. This script re-derives the md5 from each
-post's `source` -- the md5 of the source file itself -- and writes it back.
-
-Anonymous: no API key or account needed. Idempotent and resumable -- re-running
-only touches posts that still have a blank md5.
+Only matching media format and byte length qualify. A candidate does not
+prove the original has been saved.
 
 Usage:
     DANBO_DB=/path/to/danbooru.db python recover_md5.py            # dry run
@@ -24,14 +18,13 @@ import crawl
 
 DB_PATH = os.environ.get(
     "DANBO_DB", os.path.join(os.path.dirname(os.path.abspath(__file__)), "danbooru.db"))
-BATCH = 200
 MIN_DELAY = 0.05
 
 
 def find_candidates(con):
-    """id, source for every post whose md5 is blank but source is http(s)."""
+    """Metadata for every post whose md5 is blank but source is http(s)."""
     return con.execute(
-        "SELECT id, source FROM posts "
+        "SELECT id, source, ext, size FROM posts "
         "WHERE (md5 IS NULL OR md5='') AND source LIKE 'http%' "
         "ORDER BY id").fetchall()
 
@@ -54,23 +47,22 @@ def main():
             print("(dry run) re-run with --apply to write recovered md5")
 
         done, last = 0, 0.0
-        for pid, source in candidates:
+        for pid, source, ext, size in candidates:
             now = time.monotonic()
             if now - last < MIN_DELAY:
                 time.sleep(MIN_DELAY - (now - last))
             last = time.monotonic()
 
-            md5 = crawl.recover_source_md5({"id": pid, "source": source})
+            md5 = crawl.recover_source_md5({"id": pid, "source": source,
+                                             "file_ext": ext, "file_size": size})
             if not md5:
                 continue
-            if args.apply:
-                con.execute("UPDATE posts SET md5=? WHERE id=?", (md5, pid))
+            if args.apply and not crawl.store_candidate(con, pid, md5, source, ext, size):
+                continue
             done += 1
             print(f"  id={pid} md5={md5}")
 
-        if args.apply:
-            con.commit()
-        print(f"recovered {done}/{len(candidates)} md5")
+        print(f"candidates {done}/{len(candidates)} md5")
     finally:
         con.close()
     return 0

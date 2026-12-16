@@ -35,7 +35,7 @@ PY="${DANBO_PY:-/usr/bin/python3}"
 
 # Files that must move together. A partial copy is what broke search.
 SYNC_FILES=(app.py page.html search.py recommend.py rule34.py rule34video.py
-            pixiv.py pixivfeed.py favorite_store.py mediacache.py r34tagcache.py tags.py
+            pixiv.py pixivfeed.py favorite_store.py recovery.py mediacache.py r34tagcache.py tags.py
             crawl.py storageguard.py preflight.py)
 
 sync_src() {

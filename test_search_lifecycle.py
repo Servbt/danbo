@@ -21,7 +21,7 @@ class MaterialiseFailure(sqlite3.Connection):
     failed_after_temp_writes = False
 
     def execute(self, sql, parameters=()):
-        if 'FROM _m JOIN posts' in sql:
+        if 'FROM _m ' in sql and 'JOIN posts' in sql:
             self.failed_after_temp_writes = self.in_transaction
             # Open the main database snapshot before simulating a query failure.
             super().execute('SELECT id FROM posts').fetchall()

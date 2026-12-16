@@ -182,6 +182,34 @@ stays protected until its archived original is available.
 **Never fabricate media.** A dead URL for a post we have nothing cached for
 returns 404. Only a preserved favourite may fall back to a local copy.
 
+## Recovery checks
+
+In Favorites, open **Review missing Danbooru originals** to see unresolved posts
+even when the gallery hides missing images. Each possible duplicate links to an
+existing local original. Similarity in size, dimensions, format or tags alone
+never changes either favorite. The detail page explains the latest result.
+
+The favorites worker checks both archives for local duplicates every five
+minutes. It can link an unsaved Danbooru favorite to an archived original when
+the actual MD5 matches a known post hash, the stored SHA-256 checks out and
+the media metadata agrees. The two records then share the durable file.
+The worker retains archived files after unfavoriting. A reconstructed source
+hash alone does not qualify for the R badge. A matching original in the
+temporary cache can earn R, while the save indicator tracks permanent storage.
+
+The historical metadata check runs offline. Run it with the existing SQLite
+runtime and DANBO_DB set, from the app directory, after changing the backup
+or to include new missing favorites. For example
+
+    python3 -B history_check.py --backup ../danbo-backups/pre-sync-ef99fbd.db.zst \
+      --checksum ../danbo-backups/pre-sync-ef99fbd.db.sha256 \
+      --output favorite-media/history.json
+
+Use a standalone database snapshot and the SHA-256 of the uncompressed file.
+The checker needs zstd for .zst backups and a filesystem supporting sparse files.
+It exports a private subset of metadata after verification. It never restores
+over the live database. Conflicting records cannot authorize an automatic link.
+
 ## Known limits
 
 - **The tag dictionary caps at 1,000,000 from the API.** Danbooru returns HTTP

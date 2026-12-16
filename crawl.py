@@ -92,49 +92,99 @@ def fetch_range(lo, hi):
     raise RuntimeError(f"gave up on {lo}..{hi} after retries")
 
 
-def _source_referer(url):
-    """danbooru's CDN and social hosts hotlink-protect, so a Referer is needed."""
-    host = url.split("?", 1)[0].lower()
-    if "pximg.net" in host or "pixiv" in host:
-        return "https://www.pixiv.net/"
-    if "x.com" in host or "twitter" in host:
-        return "https://x.com/"
-    if "donmai.us" in host:
-        return "https://danbooru.donmai.us/"
-    return None
+# Source URLs are user-provided data. Only consider known direct media hosts.
+_MEDIA_HOSTS = {"i.pximg.net": "https://www.pixiv.net/",
+                "pbs.twimg.com": "https://x.com/",
+                "cdn.donmai.us": "https://danbooru.donmai.us/"}
+_MEDIA_TYPES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif",
+                "webp": "image/webp", "webm": "video/webm", "mp4": "video/mp4",
+                "zip": "application/zip"}
+_MAX_SOURCE = 64 * 1024 * 1024
 
 
-def _download_source_bytes(url):
-    """Fetch a source file's bytes for hashing. Raises on any HTTP/IO failure."""
-    headers = {"User-Agent": UA}
-    referer = _source_referer(url)
-    if referer:
-        headers["Referer"] = referer
-    req = urllib.request.Request(url, headers=headers)
-    return urllib.request.urlopen(req, timeout=45).read()
+def _format(ext):
+    ext = (ext or "").lower()
+    return "jpg" if ext == "jpeg" else ext
+
+
+def valid_media_bytes(data, ext, size):
+    """Check the expected format, length and container before deriving a candidate hash."""
+    if not data or len(data) != size:
+        return False
+    ext = _format(ext)
+    if ext == "jpg":
+        return data.startswith(b"\xff\xd8\xff") and b"\xff\xda" in data and data.endswith(b"\xff\xd9")
+    if ext == "png":
+        return (data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+                and b"IDAT" in data and data.endswith(b"\0\0\0\0IEND\xaeB\x60\x82"))
+    if ext == "gif":
+        return data.startswith((b"GIF87a", b"GIF89a")) and b"," in data and data.endswith(b";")
+    if ext == "webp":
+        return (data.startswith(b"RIFF") and data[8:15] == b"WEBPVP8"
+                and int.from_bytes(data[4:8], "little") + 8 == size)
+    if ext == "webm":
+        return data.startswith(b"\x1aE\xdf\xa3") and b"webm" in data[:128] and b"\x1fC\xb6u" in data
+    if ext == "mp4":
+        return data[4:8] == b"ftyp" and b"moov" in data and b"mdat" in data
+    if ext == "zip":
+        return data.startswith(b"PK\x03\x04") and b"PK\x05\x06" in data[-65557:]
+    return False
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def _download_source_bytes(url, size, ext):
+    parts = urllib.parse.urlsplit(url)
+    if (parts.scheme != "https" or parts.netloc not in _MEDIA_HOSTS
+            or _format(os.path.splitext(parts.path)[1][1:]) != ext):
+        return None
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": _MEDIA_HOSTS[parts.netloc]})
+    with urllib.request.build_opener(_NoRedirect()).open(req, timeout=45) as r:
+        mime = r.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+        length = r.headers.get("Content-Length")
+        if (r.status != 200 or mime not in (_MEDIA_TYPES[ext], "application/octet-stream")
+                or (length is not None and int(length) != size)):
+            return None
+        return r.read(size + 1)
 
 
 def recover_source_md5(post):
-    """Return the media md5 danbooru censors for non-Gold accounts.
-
-    danbooru blanks md5 (and file_url) on posts carrying a restricted tag
-    (loli/shota/toddlercon) for anyone below the unpurchasable Gold level. The
-    md5 is the md5 of the source file itself, so re-downloading the `source`
-    and hashing it reproduces it exactly without any account.
-    """
-    md5 = post.get("md5")
-    if md5:
-        return None
-    url = (post.get("source") or "").strip()
-    if not url or not url.lower().startswith("http"):
+    """Return a candidate only when the source matches the recorded file metadata."""
+    if post.get("md5"):
         return None
     try:
-        data = _download_source_bytes(url)
+        url = (post.get("source") or "").strip()
+        size = post.get("file_size")
+        ext = _format(post.get("file_ext"))
+        if ext not in _MEDIA_TYPES or type(size) is not int or not 0 < size <= _MAX_SOURCE:
+            return None
+        data = _download_source_bytes(url, size, ext)
+        if valid_media_bytes(data, ext, size):
+            return hashlib.md5(data).hexdigest()
     except Exception:
+        # An unavailable source must not stall metadata ingestion.
         return None
-    if not data:
-        return None
-    return hashlib.md5(data).hexdigest()
+    return None
+
+
+def store_candidate(con, pid, md5, source, ext, size):
+    """Commit the candidate and marker together, only if its metadata is still current."""
+    con.execute("SAVEPOINT candidate")
+    try:
+        changed = con.execute("UPDATE posts SET md5=? WHERE id=? AND (md5 IS NULL OR md5='') "
+                              "AND source=? AND ext=? AND size=?", (md5, pid, source, ext, size)).rowcount
+        if changed:
+            con.execute("INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)",
+                        (f"md5_restored:{pid}", str(int(time.time()))))
+    except BaseException:
+        con.execute("ROLLBACK TO candidate")
+        raise
+    finally:
+        con.execute("RELEASE candidate")
+    return bool(changed)
 
 
 def recover_batch(posts):
@@ -185,18 +235,10 @@ def upsert(c, posts):
     ) for p in posts if p.get("id")]
     if not rows:
         return 0
-    # danbooru blanks md5 on restricted-tag posts for non-Gold accounts; the md5
-    # is the md5 of the source file, so recover it here. Runs BEFORE BEGIN so a
-    # network failure leaves no work in flight and the caller stops cleanly.
+    # Fetch outside the write transaction. A marker records a candidate only.
     recovered = recover_batch(posts)
     if recovered:
-        new_rows = []
-        for r in rows:
-            new_md5 = recovered[r[0]] if r[0] in recovered else r[2]
-            new_rows.append((r[0], r[1], new_md5) + r[3:])
-        rows = new_rows
-        # RESTORED-MARK: record that these md5s were rebuilt rather than received,
-        # so the UI can badge them. Written inside the same transaction below.
+        rows = [(r[0], r[1], recovered.get(r[0], r[2])) + r[3:] for r in rows]
     # Storage guard runs BEFORE any transaction opens, so a refusal leaves no
     # work in flight and the caller can stop cleanly and resume later.
     SG.require_safe(c)

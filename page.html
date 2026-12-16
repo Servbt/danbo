@@ -103,6 +103,12 @@ button{color:inherit}
 .sec,.grid,.empty{width:100%;max-width:var(--frame-width);margin-inline:auto;padding-inline:var(--gutter)}
 .collection-heading{display:flex;align-items:end;justify-content:space-between;gap:24px;
   padding-top:clamp(23px,3.2vw,48px);padding-bottom:16px}
+#recoveryList{font-size:14px;margin-bottom:16px}
+#recoveryList summary{color:var(--fg);cursor:pointer;padding:11px 0;border-block:1px solid var(--edge)}
+#recoveryRows{max-height:42vh;overflow:auto;overscroll-behavior:contain}
+#recoveryRows>div{border-bottom:1px solid var(--edge);padding:12px 0;color:var(--dim)}
+#recoveryRows strong{font:12px var(--mono);color:var(--fg);display:inline-block;min-width:104px}
+#recoveryRows a{display:block;color:var(--acc);width:fit-content;font-weight:600;padding:8px 0 4px}
 .collection-heading h1{margin:0;font:normal clamp(38px,5.1vw,74px)/1.03 var(--display);
   letter-spacing:-.06em;overflow-wrap:anywhere}
 .collection-heading .sub,.collection-count,.cap,.card-meta{font:11px/1.45 var(--mono);letter-spacing:.015em}
@@ -119,9 +125,7 @@ button{color:inherit}
 .tile .cap{display:block;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tile .vbadge,.media-badge{position:absolute;top:7px;left:7px;background:#181816e8;color:white;
   border-radius:3px;font:600 10px/1.4 var(--sans);letter-spacing:.07em;padding:3px 6px;pointer-events:none}
-/* RESTORED-TAG: overlay mark for a post whose censored md5 was rebuilt from the
-   source. Sits bottom-right over the artwork, opposite the save badge and clear
-   of the GIF/VIDEO marker in the top-left. */
+/* A restored badge requires a confirmed file, including in grid cards. */
 .restored-tag{position:absolute;right:6px;bottom:6px;z-index:1;display:inline-block;
   padding:2px 7px;border:1px solid var(--acc);border-radius:4px;
   background:#181816e8;color:var(--acc);
@@ -283,6 +287,13 @@ img.viewer-preview{width:100%;height:100%}
 .save-badge[data-state="saved"]{color:#adf3ce}
 #vsave{color:var(--v-muted);font-size:13px;margin:8px 0 0}
 #vsave[data-state="saved"]{color:var(--v-accent)}
+#view[data-recovered] #vsave:is([data-state="unavailable"],[data-state="retry"]){display:none}
+#vrecovery{margin-top:11px;border-left:2px solid var(--v-accent);padding:2px 0 2px 11px;
+ color:var(--v-ink);font-size:.84rem;line-height:1.5;overflow-wrap:anywhere}
+#vrecovery:empty{display:none}
+#vrecovery small{display:block;margin-top:4px;color:var(--v-muted);font-size:.79rem}
+#vrecovery a{display:block;width:fit-content;padding:8px 0 4px;color:var(--v-accent);
+ font-weight:600;text-underline-offset:3px}
 [data-state="saved"]::before{content:"\2713  "}
 /* INFO-COLLAPSE: a quiet disclosure control, not a button competing with the
    title. The marker is replaced with a caret that rotates on open. */
@@ -546,6 +557,10 @@ body[data-src-theme="rule34"]{
     <div><p class="sub" id="exploresub">Danbooru</p><h1 id="exploretitle">Explore</h1></div>
     <span class="collection-count" id="collectionCount"></span>
   </div>
+  <details class="sec" id="recoveryList" hidden>
+    <summary>Review missing Danbooru originals</summary>
+    <div id="recoveryRows" aria-live="polite"></div>
+  </details>
   <div class="sec" id="followsec" style="display:none">
     <div class="follow-inner"><h2>Following</h2><div class="followbar" id="followbar"></div>
     <button class="more" type="button" id="followmore" aria-label="Manage followed tags and artists">Manage</button></div>
@@ -642,6 +657,7 @@ body[data-src-theme="rule34"]{
     <p class="vsource" id="vsource"></p>
     <h2 id="vtitle"></h2>
     <p id="vsave" role="status"></p>
+    <div id="vrecovery" role="status" aria-live="polite"></div>
     <!-- INFO-COLLAPSE: everything below the title folds away by default, so the
          source label and post title stay visible but the page is not swallowed
          by facts, links and tags. -->
@@ -773,6 +789,9 @@ function setQueryToTag(tag){
 /* ---------------- grid + search ---------------- */
 function updateCollectionHeading(){
  const saved=viewMode==='favs';
+ const review=$('recoveryList');
+ review.hidden=!saved;
+ if(!saved)review.open=false;
  $('exploretitle').textContent=saved?'Favorites':q.value.trim()?'Search results':'Explore';
  $('exploresub').textContent=saved?'Your collection':src==='rule34'?'Rule34':'Danbooru';
  $('followsec').style.display=!saved && src==='danbo' && !q.value.trim() && follows.length?'':'none';
@@ -918,6 +937,7 @@ function loadPreview(img,p){
  img.src=url;
 }
 
+const restoredBadge='<span class="restored-tag" title="Restored · verified file" aria-label="Restored">R</span>';
 function card(p,openPost,historyDetail){
  const item=document.createElement('article');
  item.className='card';
@@ -944,7 +964,7 @@ function card(p,openPost,historyDetail){
     alt="">
     <span class="save-badge"></span>
     ${marker?'<span class="media-badge">'+marker+'</span>':''}
-    ${p.restored?'<span class="restored-tag" title="Image restored from source">R</span>':''}</span>
+    ${p.restored===true?restoredBadge:''}</span>
    <span class="card-caption"><span class="card-title">${esc(title)}</span>
     <span class="card-meta">${esc(parts.join(' · '))}</span></span>
   </button>
@@ -1120,6 +1140,8 @@ async function toggleFav(id,btn,selectedPost){
  if(btn)btn.classList.toggle('on',on);
  if(viewerPost?.id===id){
   viewerPost.fav=on;setViewerFavorite(on);
+  recoveryCheck=null;
+  checkRecovery(viewerPost);
  }
  /* HEART-BURST: only after the server confirmed, so it never reports a change
     that failed. */
@@ -1128,7 +1150,10 @@ async function toggleFav(id,btn,selectedPost){
   const st=await api('/api/stats');
   if(st&&st.favs!=null)favn.textContent=st.favs;
  }
- if(viewMode==='favs'&&!on)run(true);
+ if(viewMode==='favs'&&!on){
+  $('recoveryList').open=false;
+  run(true);
+ }
 }
 
 /* ---------------- autocomplete ---------------- */
@@ -1944,6 +1969,7 @@ async function loadViewerImage(img,p,unavailable){
   img.onerror=null;
   img.classList.remove('viewer-preview');
   img.src=pending.src;
+  if(img===vimg && kind==='original')recoveryOriginalReady(p);
   return;
  }
  clearViewerImage(img);
@@ -1984,8 +2010,16 @@ function setStage(p){
   /* UGOIRA-PLAYS: use the .webm at the sample path for a zip post; the original
      is a zip of frames and cannot play. */
   mv.src = ugoira ? imgUrl(p.sample,p.id,'sample') : imgUrl(url,p.id,'original');
-  mv.addEventListener('error',()=>{if(mv.isConnected)notice.textContent='Video unavailable'});
-  mv.addEventListener('playing',()=>{notice.textContent=''});
+  mv.addEventListener('error',()=>{
+   if(!mv.isConnected)return;
+   notice.textContent='Video unavailable';
+   checkRecovery(p,true);
+  });
+  mv.addEventListener('playing',()=>{
+   if(!mv.isConnected)return;
+   notice.textContent='';
+   if(!ugoira && p.original)recoveryOriginalReady(p);
+  });
   stage.insertBefore(mv,notice);
   autoplayVideo(mv);
   return;
@@ -1995,7 +2029,137 @@ function setStage(p){
   vimg.style.display='none';
   $('vstage').classList.add('gone');
   notice.textContent='';
+  checkRecovery(p,true);
  });
+}
+
+// A viewer can render twice while the full post loads. Share the lookup
+// for this opening only, and discard late replies after paging or closing.
+let recoveryCheck=null;
+function checkRecovery(p,failed=false){
+ if(!p || viewerPost!==p)return;
+ const box=$('vrecovery');
+ if(recoveryCheck?.post!==p){
+  recoveryCheck=null;
+  view.removeAttribute('data-recovered');
+  box.replaceChildren();
+ }
+ if(isRemotePost(p)||!/^\d+$/.test(String(p.id)))return;
+ const noSource=typeof p.source==='string'&&!p.source.trim();
+ if(!recoveryCheck && !failed && !postUnavailable(p) && !noSource &&
+    !p.recovery_candidate && !p.restored && !p.fav && !favSet.has(p.id))return;
+ if(!recoveryCheck){
+  recoveryCheck={post:p};
+  fetchRecovery(recoveryCheck);
+ }
+ if(failed)recoveryCheck.failed=true;
+ if('data' in recoveryCheck)showRecovery(recoveryCheck);
+}
+
+async function fetchRecovery(request){
+ const data=await api('/api/recovery?id='+request.post.id,8000);
+ if(recoveryCheck!==request || viewerPost!==request.post)return;
+ if(request.rechecked && !data?.state)return;
+ request.data=data;
+ showRecovery(request);
+ if(request.loaded)recoveryOriginalReady(request.post);
+}
+
+// The first lookup may precede a background cache write. Give it one more
+// chance after the original decodes. A thumbnail alone never qualifies.
+function recoveryOriginalReady(p){
+ const request=recoveryCheck;
+ if(request?.post!==p || viewerPost!==p)return;
+ request.loaded=true;
+ if(request.data?.state!=='unverified' || request.rechecked)return;
+ request.rechecked=true;
+ setTimeout(()=>{
+  if(recoveryCheck===request && viewerPost===p)fetchRecovery(request);
+ },1500);
+}
+
+function setVerifiedBadge(post,verified){
+ if(typeof verified!=='boolean')return;
+ post.restored=verified;
+ function update(container){
+  if(!container)return;
+  const badge=container.querySelector('.restored-tag');
+  if(!verified)badge?.remove();
+  else if(!badge)container.insertAdjacentHTML('beforeend',restoredBadge);
+ }
+ update($('vtitle'));
+ for(const button of document.querySelectorAll('.heart[data-id="'+post.id+'"]'))
+  update(button.closest('.card')?.querySelector('.card-media'));
+}
+
+function showRecovery({data,failed,post}){
+ const box=$('vrecovery');
+ box.replaceChildren();
+ if(!data?.state || data.error){
+  if(failed||postUnavailable(post)||post.recovery_candidate)
+   box.textContent='Couldn’t check the archive. Reopen this post to try again.';
+  return;
+ }
+ setVerifiedBadge(post,data.restored);
+ // A previous download failure may still be in the worker's status cache.
+ view.toggleAttribute('data-recovered',data.state==='saved'||data.state==='restored');
+ const storagePause=data.state==='pending' && /storage|space|paus/i.test(data.message);
+ if(data.state==='saved'||data.state==='available'||(data.state==='pending'&&!storagePause)){
+  if(failed)box.textContent='The file didn’t load. Reopen this post to try again.';
+  return;
+ }
+ box.textContent=data.message||'Original unavailable.';
+ const historyNote={
+  metadata:'The backup contains post details only.',
+  hash:'The backup contains a file hash.',
+  conflict:'The backup differs from the current record.'
+ }[data.history];
+ if(historyNote){
+  const note=document.createElement('small');
+  note.textContent=historyNote;
+  box.append(note);
+ }
+ appendMatches(box,data,post);
+}
+
+let reviewRequest=0;
+$('recoveryList').addEventListener('toggle',async function(){
+ const request=++reviewRequest;
+ const box=$('recoveryRows');
+ box.replaceChildren();
+ if(!this.open)return;
+ box.textContent='Checking saved files…';
+ const list=await api('/api/recovery/favorites');
+ if(request!==reviewRequest||!this.open)return;
+ if(!Array.isArray(list?.posts)){
+  box.textContent='Couldn’t check saved files. Close and reopen to retry.';
+  return;
+ }
+ box.textContent=list.posts.length?'':'No missing Danbooru originals found.';
+ for(const post of list.posts){
+  const row=document.createElement('div');
+  const label=document.createElement('strong');
+  label.textContent='#'+post.id;
+  row.append(label,document.createTextNode(post.message));
+  appendMatches(row,post,post);
+  box.append(row);
+ }
+});
+
+function appendMatches(box,data,post){
+ for(const match of data.matches||[]){
+  if(!/^(?:r34)?\d+$/.test(match.uid)||String(match.uid)===String(post.id))continue;
+  // Only allow the local saved-file route. A possible match is never
+  // substituted for the missing post or automatically fetched.
+  const link=document.createElement('a');
+  link.href=imgUrl('saved',match.uid,'original');
+  link.target='_blank';
+  link.rel='noopener noreferrer';
+  const count=Number(match.common_tags);
+  const tags=count>0?' · '+count+' shared tag'+(count===1?'':'s'):'';
+  link.textContent='View '+match.source+' '+(match.exact?'copy':'candidate')+tags+' ↗';
+  box.append(link);
+ }
 }
 
 function setViewerFavorite(on){
@@ -2025,7 +2189,8 @@ function renderView(p=posts[curIdx]){
  const postId=p.src_id??p.id;
  view.dataset.mediaSource=remote?p.source:'danbo';
  $('vsource').textContent=source+' / '+type;
- $('vtitle').innerHTML=esc(p.title||'Post #'+postId)+(p.restored?'<span class="restored-tag" title="Image restored from source">R</span>':'');
+ $('vtitle').innerHTML=esc(p.title||'Post #'+postId)+(p.restored===true?restoredBadge:'');
+ checkRecovery(p);
  const tg=p.tags||[],cats=p.tagcats||[];
  const artists=tg.filter((_,i)=>cats[i]==='artist').map(t=>t.replace(/_/g,' '));
  $('vbyline').textContent=artists.length?'By '+artists.join(', '):p.author?(p.source==='rule34'?'Uploaded by ':'By ')+p.author:'';
@@ -2311,6 +2476,8 @@ function closeView(noHistory){
  if(video){video.pause();video.remove()}
  delete $('vstage').dataset.media;
  viewerPost=null;
+ recoveryCheck=null;
+ $('vrecovery').replaceChildren();
  view.classList.remove('open');document.body.style.overflow='';
  if(viewerOpener?.isConnected)viewerOpener.focus({preventScroll:true});
  viewerOpener=null;

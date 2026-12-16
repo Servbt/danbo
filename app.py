@@ -25,6 +25,7 @@ import r34tagcache as TC
 import recommend as R
 import mediacache as MC
 import favorite_store as FS
+import recovery
 
 DB = os.environ.get("DANBO_DB", os.path.join(HERE, "danbooru.db"))
 TOKEN = os.environ.get("DANBO_TOKEN", "")
@@ -213,21 +214,14 @@ def pixiv_artwork_url(src):
 
 def post_payload(con, r, favs, big=False, follows=None):
     """One post's full payload, including per-tag categories and all URLs."""
-    ur = S.urls(r[2], r[3], r[5], r[6]) or {}
-    restored = False
-    if not ur and (r[10] or "").strip().lower().startswith("http"):
-        # LAZY-MD5: restricted posts arrive with a blank md5 and therefore no
-        # URLs. Recover it from the source once, then build the URLs normally.
+    md5 = r[2]
+    saved = not md5 and FS.local(str(r[0]), "original")
+    if not saved and not md5 and (r[10] or "").strip().lower().startswith("https://"):
         md5 = S.recover_md5_lazy(con, r[0], r[10])
-        if md5:
-            ur = S.urls(md5, r[3], r[5], r[6]) or {}
-            restored = True
-    # RESTORED-MARK: also true for posts recovered on an earlier visit, so the
-    # badge persists rather than only appearing the first time.
-    if not restored and ur:
-        restored = S.is_md5_restored(con, r[0])
-    if not ur and r[0] in favs and FS.local(str(r[0]), "original"):
-        # A formerly missing MD5 may have been recovered by the worker.
+    ur = S.urls(md5, r[3], r[5], r[6]) or {}
+    marked = S.is_md5_restored(con, r[0])
+    restored = recovery.badge(con, r[0], md5, r[3], r[4], r[5], r[6], marked, r[0] in favs)
+    if saved:
         ur = {"original": "saved", "thumb720": "saved", "thumb360": "saved",
               "sample": "saved.webm" if r[3] == "zip" else "saved"}
     tags = (r[11] or "").split()
@@ -242,7 +236,7 @@ def post_payload(con, r, favs, big=False, follows=None):
         # PIXIV-SOURCE-LINK-PAYLOAD: when the source is a bare Pixiv CDN image,
         # give the UI the artwork page instead so the link is worth clicking.
         "source_page": pixiv_artwork_url(r[10] or ""),
-        "restored": restored,
+        "restored": restored, "recovery_candidate": marked,
         "tagcats": [cats.get(t, "general") for t in tags],
         "thumb": ur.get("thumb720" if big else "thumb360") or ur.get("thumb180") or "",
         "thumb720": ur.get("thumb720") or "",
@@ -442,6 +436,25 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(STATS))
 
         # ---- favourites ----
+        if u.path == "/api/recovery/favorites":
+            try:
+                reports = recovery.review(db())
+            except (sqlite3.Error, OSError):
+                reports = None
+            if reports is None:
+                return self._send(503, json.dumps({"error": "Archive unavailable"}))
+            return self._send(200, json.dumps({"posts": reports}))
+        if u.path == "/api/recovery":
+            pid = p.get("id", [""])[0]
+            if not re.fullmatch(r"[1-9][0-9]{0,15}", pid):
+                return self._send(400, json.dumps({"error": "Invalid post ID"}))
+            try:
+                report = recovery.describe(db(), int(pid))
+            except (sqlite3.Error, OSError):
+                return self._send(503, json.dumps({"error": "Recovery check unavailable"}))
+            if not report:
+                return self._send(404, json.dumps({"error": "Unknown post"}))
+            return self._send(200, json.dumps(report))
         if u.path == "/api/favorite-status":
             ids = p.get("ids", [""])[0].split(",")
             return self._send(200, json.dumps(FS.statuses(ids)))

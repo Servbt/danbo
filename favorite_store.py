@@ -44,6 +44,7 @@ def initialize():
         uid TEXT PRIMARY KEY, state TEXT NOT NULL, filename TEXT, size INTEGER,
         sha256 TEXT, attempts INTEGER DEFAULT 0, retry INTEGER DEFAULT 0, reason TEXT)""")
     con.execute("UPDATE archive SET state='queued',retry=0 WHERE state='saving'")
+    con.execute("CREATE INDEX IF NOT EXISTS archive_size ON archive(size) WHERE state='saved'")
     return con
 
 
@@ -51,7 +52,9 @@ def available(name, size):
     if not name or not size:
         return False
     try:
-        return (ROOT/name).stat().st_size == size
+        path = ROOT/name
+        return (path.is_relative_to(ROOT) and path.resolve() == path
+                and path.is_file() and path.stat().st_size == size)
     except OSError:
         return False
 
@@ -235,9 +238,16 @@ def validate_remote(path, ext):
     # Accept only complete, locally decodable media from the original endpoint.
     with path.open("rb") as f:
         head = f.read(16)
+    signatures = {"jpg": (b"\xff\xd8\xff",), "jpeg": (b"\xff\xd8\xff",),
+                  "png": (b"\x89PNG\r\n\x1a\n",), "gif": (b"GIF87a", b"GIF89a"),
+                  "webp": (b"RIFF",)}
+    if ext in signatures and not head.startswith(signatures[ext]):
+        raise ValueError("invalid image header")
     if ext == "mp4":
         if head[4:8] != b"ftyp":
             raise ValueError("not mp4")
+    elif ext == "webm" and not head.startswith(b"\x1aE\xdf\xa3"):
+        raise ValueError("not webm")
     elif ext not in ("jpeg", "jpg", "gif", "png", "webp", "webm"):
         raise ValueError("unsupported format")
     probe = str(Path(FFMPEG).with_name("ffprobe"))
@@ -250,6 +260,7 @@ def validate_remote(path, ext):
         raise ValueError("no video stream")
     if ext in codec and streams[0].get("codec_name") != codec[ext]:
         raise ValueError("wrong media type")
+    return streams[0]["width"], streams[0]["height"]
 
 
 def make_preview(path, digest, ref):
@@ -350,6 +361,8 @@ def finish(c, uid, job):
 
 
 def worker(c):
+    import recovery
+    check_at = 0
     active = {}
     pending = []
     refresh_at = 0
@@ -361,6 +374,13 @@ def worker(c):
                     del active[uid]
             if time.monotonic() >= refresh_at:
                 items = refresh(c)
+                if time.monotonic() >= check_at:
+                    try:
+                        recovery.reconcile(c, items, active)
+                    except Exception as error:
+                        # Offline checks must never stop normal preservation.
+                        print("Local duplicate check failed", type(error).__name__, flush=True)
+                    check_at = time.monotonic()+300
                 (ROOT/"heartbeat").touch()
                 due = c.execute("SELECT uid FROM archive WHERE state!='saved' AND retry<=?",
                                 (int(time.time()),))

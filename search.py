@@ -518,56 +518,37 @@ def urls(md5, ext, w, h):
     return d
 
 
-# LAZY-MD5: danbooru blanks md5 (and file_url) on posts carrying a restricted
-# tag for anyone below the unpurchasable Gold level. Every CDN URL is derived
-# from md5, so those posts render with no image at all. The md5 is the md5 of
-# the source file, so it can be rebuilt by fetching `source` and hashing it --
-# but a bulk sweep over the archive would download every restricted post up
-# front. Instead this recovers on demand: the first time such a post is
-# displayed, its source is fetched once and the md5 is written back, so every
-# later view is free. Failures are cached too, so a dead source is not retried
-# on every request.
+# Remember failed source checks so rendering a page does not repeat them.
 _MD5_RETRY = {}          # post_id -> monotonic time of last failed attempt
 _MD5_RETRY_TTL = 6 * 3600
 
 
 def recover_md5_lazy(con, post_id, source, now=None):
-    """Fetch+hash one post's source to fill a blank md5. Returns md5 or None.
-
-    Never raises: a dead or slow source just leaves the post without an image,
-    exactly as danbooru returned it.
-    """
-    import time as _t
-    now = now if now is not None else _t.monotonic()
+    """Resolve a candidate only for the current post, without overwriting a known hash."""
+    now = now if now is not None else time.monotonic()
     last = _MD5_RETRY.get(post_id)
     if last is not None and now - last < _MD5_RETRY_TTL:
         return None
     try:
         import crawl
-        md5 = crawl.recover_source_md5({"id": post_id, "source": source})
-    except Exception:
-        md5 = None
-    if not md5:
-        _MD5_RETRY[post_id] = now
-        return None
-    try:
-        with con:
-            con.execute("UPDATE posts SET md5=? WHERE id=? AND (md5 IS NULL OR md5='')",
-                        (md5, post_id))
-            # RESTORED-MARK: remember that this post's md5 was reconstructed, so
-            # the UI can badge it on every later view, not just the first. Kept in
-            # `meta` rather than a new column: adding a column to a 12.7M-row live
-            # table is far more invasive than one key per restored post.
-            con.execute("INSERT OR IGNORE INTO meta(k,v) VALUES(?,?)",
-                        (f"md5_restored:{post_id}", str(int(time.time()))))
+        row = con.execute("SELECT ext,size FROM posts WHERE id=? AND source=? "
+                          "AND (md5 IS NULL OR md5='')", (post_id, source)).fetchone()
+        if not row:
+            return None
+        ext, size = row
+        md5 = crawl.recover_source_md5({"id": post_id, "source": source,
+                                        "file_ext": ext, "file_size": size})
+        if md5 and crawl.store_candidate(con, post_id, md5, source, ext, size):
+            _MD5_RETRY.pop(post_id, None)
+            return md5
     except Exception:
         pass
-    _MD5_RETRY.pop(post_id, None)
-    return md5
+    _MD5_RETRY[post_id] = now
+    return None
 
 
 def is_md5_restored(con, post_id):
-    """True when this post's md5 was reconstructed from its source by the app."""
+    """A candidate was recorded. This alone does not verify a recovered file."""
     try:
         return con.execute("SELECT 1 FROM meta WHERE k=?",
                            (f"md5_restored:{post_id}",)).fetchone() is not None

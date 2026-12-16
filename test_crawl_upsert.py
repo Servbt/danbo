@@ -122,27 +122,53 @@ class Md5RecoveryTests(unittest.TestCase):
         self.db.close()
         self.directory.cleanup()
 
-    def test_recover_source_md5_is_hash_of_source_bytes(self):
-        payload = b"the source file bytes"
-        with unittest.mock.patch.object(crawl, "_download_source_bytes", return_value=payload):
-            md5 = crawl.recover_source_md5({"md5": None, "source": "https://i.pximg.net/a.jpg"})
-        self.assertEqual(md5, hashlib.md5(payload).hexdigest())
+    payload = bytes.fromhex("47494638396101000100800000000000ffffff2c00000000010001000002024401003b")
+    post = {"id": 5, "source": "https://i.pximg.net/test.gif", "file_size": len(payload), "file_ext": "gif"}
 
-    def test_recover_source_md5_skips_when_md5_already_present(self):
-        self.assertIsNone(crawl.recover_source_md5({"md5": "abcd", "source": "https://i.pximg.net"}))
+    def test_recover_source_md5_is_hash_of_matching_media(self):
+        with unittest.mock.patch.object(crawl, "_download_source_bytes", return_value=self.payload):
+            self.assertEqual(crawl.recover_source_md5(self.post), hashlib.md5(self.payload).hexdigest())
 
-    def test_recover_source_md5_skips_non_http_source(self):
-        self.assertIsNone(crawl.recover_source_md5({"md5": None, "source": "nil"}))
+    def test_rejects_invalid_sources_before_network_io(self):
+        with unittest.mock.patch("urllib.request.build_opener") as opener:
+            for change in ({"md5": "abcd"}, {"source": "nil"}, {"source": "https://example.com/a.gif"},
+                           {"source": "https://i.pximg.net@localhost/test.gif"},
+                           {"source": "https://i.pximg.net.example.com/a.gif"},
+                           {"source": "http://i.pximg.net/a.gif"}, {"source": "https://i.pximg.net/a.png"},
+                           {"file_size": None}, {"file_size": 0}, {"file_size": crawl._MAX_SOURCE + 1}):
+                self.assertIsNone(crawl.recover_source_md5(dict(self.post, **change)), change)
+            opener.assert_not_called()
 
-    def test_recover_source_md5_ignores_download_failure(self):
+    def test_rejects_bad_http_responses_and_limits_reads(self):
+        with unittest.mock.patch("urllib.request.build_opener") as opener:
+            response = opener.return_value.open.return_value.__enter__.return_value
+            response.status = 200
+            response.headers = {"Content-Type": "text/html"}
+            self.assertIsNone(crawl.recover_source_md5(self.post))
+            response.headers = {"Content-Type": "image/gif", "Content-Length": "9999"}
+            self.assertIsNone(crawl.recover_source_md5(self.post))
+            response.headers = {"Content-Type": "image/gif"}
+            response.status = 206
+            self.assertIsNone(crawl.recover_source_md5(self.post))
+            response.read.assert_not_called()
+            response.status = 200
+            response.read.return_value = self.payload
+            self.assertEqual(crawl.recover_source_md5(self.post), hashlib.md5(self.payload).hexdigest())
+            response.read.assert_called_once_with(len(self.payload) + 1)
+            self.assertIsNone(opener.call_args.args[0].redirect_request())
+
+    def test_rejects_html_truncated_wrong_format_and_error(self):
+        for data in (b"<html>".ljust(len(self.payload)), self.payload[:-1], self.payload + b"x",
+                     b"\xff\xd8\xff\xda".ljust(len(self.payload) - 2) + b"\xff\xd9"):
+            with unittest.mock.patch.object(crawl, "_download_source_bytes", return_value=data):
+                self.assertIsNone(crawl.recover_source_md5(self.post))
         with unittest.mock.patch.object(crawl, "_download_source_bytes", side_effect=OSError):
-            self.assertIsNone(crawl.recover_source_md5({"md5": None, "source": "https://i.pximg.net"}))
+            self.assertIsNone(crawl.recover_source_md5(self.post))
 
     def test_recover_batch_returns_only_fixed_ids(self):
-        good = {"id": 5, "md5": None, "source": "https://i.pximg.net/a.jpg"}
         bad = {"id": 6, "md5": None, "source": "nil"}
-        with unittest.mock.patch.object(crawl, "_download_source_bytes", return_value=b"aa"):
-            recovered = crawl.recover_batch([good, bad])
+        with unittest.mock.patch.object(crawl, "_download_source_bytes", return_value=self.payload):
+            recovered = crawl.recover_batch([self.post, bad])
         self.assertEqual(set(recovered), {5})
 
     def test_upsert_writes_recovered_md5_before_commit(self):

@@ -6,7 +6,7 @@ build: instead of letting SQLite sort every match (17-36s on a common tag), we
 walk the score index in order and test FTS membership per row, stopping at the
 limit. Measured 1579ms -> 3ms on the 1girl tag at 137k posts.
 """
-import random, re, sqlite3, time
+import random, re, sqlite3, time, urllib.parse
 
 RATINGS = {"g": "g", "s": "s", "q": "q", "e": "e"}
 
@@ -516,6 +516,35 @@ def urls(md5, ext, w, h):
         e = "webp" if size == 720 else "jpg"
         d[f"thumb{size}"] = f"https://cdn.donmai.us/{size}x{size}/{a}/{b}/{md5}.{e}"
     return d
+
+
+# ROUTE-BEFORE-DOWNLOAD: a restricted post has no md5, so no CDN URL, but it does
+# carry a `source` that is usually the artwork file itself. Returning that
+# through the existing /img proxy displays the post without downloading anything
+# to disk or hashing it -- the bytes move only when someone looks.
+#
+# Only a source that points straight at an image is usable. Artwork *pages*
+# (pixiv art URLs, x.com status links) are not images and must not be offered,
+# or the proxy would fetch HTML and the UI would show a broken image where the
+# "source withheld" notice belongs.
+_IMG_SRC_RE = re.compile(r"\.(jpe?g|png|webp|gif|mp4|webm)(\?|$)", re.I)
+
+
+def source_urls(con, post_id, source, ext):
+    """Best-effort display URLs from the post's source, or None.
+
+    Returns the same shape as urls() so callers need no special case. Because
+    the source is the full-size original, the sample and thumbnail slots point
+    at it too: oversized for a card, but correct and cheap.
+    """
+    src = (source or "").strip()
+    if not src.lower().startswith("http") or not _IMG_SRC_RE.search(src):
+        return None
+    # The /img proxy adds the Referer that pixiv's CDN requires, so i.pximg.net
+    # sources work through it even though a browser would get a 403.
+    u = "/img?u=" + urllib.parse.quote(src, safe="") + "&c=original&id=" + str(post_id)
+    return {"original": u, "sample": u, "thumb360": u, "thumb720": u,
+            "thumb180": u}
 
 
 # LAZY-MD5: danbooru blanks md5 (and file_url) on posts carrying a restricted

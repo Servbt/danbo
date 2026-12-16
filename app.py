@@ -218,10 +218,20 @@ def post_payload(con, r, favs, big=False, follows=None):
     if not ur and (r[10] or "").strip().lower().startswith("http"):
         # LAZY-MD5: restricted posts arrive with a blank md5 and therefore no
         # URLs. Recover it from the source once, then build the URLs normally.
-        md5 = S.recover_md5_lazy(con, r[0], r[10])
-        if md5:
-            ur = S.urls(md5, r[3], r[5], r[6]) or {}
-            restored = True
+        #
+        # ROUTE-BEFORE-DOWNLOAD: recovery costs ~3s and a full file download per
+        # post just to compute a hash, so doing it for everything is wasteful.
+        # The source URL is usually the image itself, so serve it through the
+        # existing /img proxy instead -- the file moves only when someone
+        # actually looks at it. Favourites and anything already cached still get
+        # the real md5, because those are worth the one-time cost.
+        if r[0] in favs or FS.local(str(r[0]), "original"):
+            md5 = S.recover_md5_lazy(con, r[0], r[10])
+            if md5:
+                ur = S.urls(md5, r[3], r[5], r[6]) or {}
+                restored = True
+        if not ur:
+            ur = S.source_urls(con, r[0], r[10], r[3])
     # RESTORED-MARK: also true for posts recovered on an earlier visit, so the
     # badge persists rather than only appearing the first time.
     if not restored and ur:

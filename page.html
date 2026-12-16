@@ -257,10 +257,12 @@ img.viewer-preview{width:100%;height:100%}
 .vnotice:empty{display:none}
 /* UNAVAILABLE: the stage fills with a large centred notice when no rendition
    of the image can be loaded, instead of a blank dark box with a small caption
-   at the bottom. */
+   at the bottom. WITHHELD-EXPLAIN swaps in a specific explanation for posts the
+   source has restricted, rather than implying our own archive is broken. */
 .vstage.gone::after{content:"Image unavailable";position:absolute;inset:0;
  display:grid;place-items:center;font:600 .85rem/1.4 var(--mono);letter-spacing:.09em;
  text-transform:uppercase;color:var(--v-muted);opacity:.85}
+.vstage.gone.withheld::after{content:"Source withheld this file"}
 .strip{display:flex;gap:7px;max-width:100%;overflow-x:auto;padding:11px 3px 5px;
  scrollbar-width:thin;scrollbar-color:var(--v-line) transparent;overscroll-behavior-x:contain}
 .strip:empty{display:none}
@@ -1962,7 +1964,7 @@ function setStage(p){
  const key=JSON.stringify([p.id,url,video]);
  if(stage.dataset.media===key)return;
  stage.dataset.media=key;
- stage.classList.remove('gone');
+ stage.classList.remove('gone','withheld');
  notice.textContent='';
  const old=stage.querySelector('video');
  if(old){old.pause();old.remove()}
@@ -1993,7 +1995,12 @@ function setStage(p){
  vimg.alt=p.title||'Image for post '+(p.src_id||p.id);
  loadViewerImage(vimg,p,()=>{
   vimg.style.display='none';
-  $('vstage').classList.add('gone');
+  const st=$('vstage');
+  st.classList.add('gone');
+  // WITHHELD-EXPLAIN: a Danbooru post with no md5 and no URL is restricted at
+  // the source -- the API returns the record but withholds the file. Saying so
+  // is more useful than implying the local archive is broken.
+  st.classList.toggle('withheld', !p.original && !p.sample && !p.thumb && !isRemotePost(p));
   notice.textContent='';
  });
 }

@@ -65,9 +65,9 @@ button{color:inherit}
 #filterpanel{padding-bottom:16px}
 .filters{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:flex-end;border-top:1px solid var(--edge);padding-top:14px}
 .filter-field{display:grid;gap:4px;font-size:12px;color:var(--dim);font-weight:600}
-/* FILTER-SUMMARY: applied filters as removable chips. Hidden when nothing is
-   set, so the panel stays quiet by default. */
-.chips{display:flex;flex-wrap:wrap;gap:6px;padding:12px 0 0}
+/* FILTER-SUMMARY: applied filters as removable chips, sitting under the pill
+   row. Hidden when nothing is set, so the panel stays quiet by default. */
+.chips{display:flex;flex-wrap:wrap;gap:7px;padding:11px 0 0}
 .chips:empty{display:none}
 .chip{display:inline-flex;align-items:center;gap:6px;padding:5px 8px 5px 10px;
  border:1px solid var(--acc);border-radius:999px;background:var(--soft);color:var(--acc);
@@ -546,11 +546,8 @@ body[data-src-theme="rule34"]{
   </button>
  </div>
  <div id="filterpanel" hidden>
-  <!-- FILTER-SUMMARY: what is actually applied, visible without opening the
-       panel, and each chip removable on its own. -->
-  <div id="filterchips" class="chips" aria-live="polite"></div>
-  <!-- DRIBBBLE-PILLS: one scrolling row of pills. The icon button leads, then
-       each filter as a pill. Native selects keep the OS picker on mobile. -->
+  <!-- DRIBBBLE-PILLS: one row of pills. The icon button leads, then each
+       filter as a pill. Native selects keep the OS picker on mobile. -->
   <div class="filters" role="group" aria-label="Search filters">
   <button id="filterreset" type="button" class="filter-icon" title="Reset all filters" aria-label="Reset all filters">
    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
@@ -588,6 +585,9 @@ body[data-src-theme="rule34"]{
   <button id="hidegone" type="button" class="pill" aria-pressed="false"
           title="Hide posts whose image cannot be loaded">Hide unavailable</button>
   </div>
+  <!-- FILTER-SUMMARY: applied filters as removable chips, below the pills so the
+       controls stay in a fixed place and the chips read as a result of them. -->
+  <div id="filterchips" class="chips" aria-live="polite"></div>
   <div id="meta"></div>
  </div>
 </header>

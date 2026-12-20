@@ -2760,6 +2760,8 @@ $('vclose').addEventListener('click',()=>closeView());
  },{passive:true});
  document.addEventListener('click',ev=>{
   if(!view.classList.contains('open'))return;
+  // SWIPE-CLICK-GUARD: the click that follows a swipe is not a tap-to-close.
+  if(swipeJustFired && Date.now()-swipeJustFired<400){swipeJustFired=0;return;}
   const t=ev.target;
   // The blank space is the overlay or the stage container itself. Anything
   // interactive lives deeper and is excluded by the tag checks below.
@@ -2794,6 +2796,13 @@ document.addEventListener('keydown',e=>{
  else if(e.key.toLowerCase()==='f'&&!e.repeat&&viewerPost)toggleFav(viewerPost.id,null);
 });
 let swipeStart=null;
+/* SWIPE-CLICK-GUARD: a horizontal swipe ends with a synthetic click on the
+   stage. The tap-to-close handler below only rejects a click when pointerdown
+   and click coordinates differ by more than 10px, but a fast swipe can report
+   both at nearly the same point, so the guard passed and the viewer closed --
+   which read as "swiping back goes to the gallery". Record that a swipe just
+   happened and let the click handler ignore the next one. */
+let swipeJustFired=0;
 $('vstage').addEventListener('touchstart',e=>{
  swipeStart=e.touches.length===1&&!e.target.closest('button,video')?e.touches[0]:null;
 },{passive:true});
@@ -2803,7 +2812,10 @@ $('vstage').addEventListener('touchend',e=>{
  const dx=touch.clientX-swipeStart.clientX,dy=touch.clientY-swipeStart.clientY;
  swipeStart=null;
  if(e.touches.length)return;
- if(Math.abs(dx)>60&&Math.abs(dx)>2*Math.abs(dy))step(dx<0?1:-1);
+ if(Math.abs(dx)>60&&Math.abs(dx)>2*Math.abs(dy)){
+  swipeJustFired=Date.now();
+  step(dx<0?1:-1);
+ }
 },{passive:true});
 $('vstage').addEventListener('touchcancel',()=>{swipeStart=null},{passive:true});
 

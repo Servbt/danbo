@@ -89,14 +89,11 @@ button{color:inherit}
 .filter-field{display:flex;align-items:center;gap:0;flex:none}
 .filter-field>label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .pill{display:inline-flex;align-items:center;gap:7px;flex:none;
- padding:0 13px;height:40px;border:1px solid var(--edge);border-radius:999px;
+ padding:0 15px;height:40px;border:1px solid var(--edge);border-radius:999px;
  background-color:var(--card);color:var(--fg);font-size:13.5px;font-weight:600;cursor:pointer;
- -webkit-appearance:none;appearance:none;
- background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
- background-repeat:no-repeat;background-position:right 11px center;background-size:13px;
- padding-right:31px}
-/* the select-specific rule above sets a flat background; the pill needs its
-   chevron back, so restate the background here with higher specificity */
+ -webkit-appearance:none;appearance:none}
+/* PILL-CHEVRON: only a select gets the chevron. Animated / Still / Hide
+   unavailable are toggles, not dropdowns, so they must not imply a menu. */
 #hdr .filters select.pill{background-color:var(--card);
  background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
  background-repeat:no-repeat;background-position:right 11px center;background-size:13px;
@@ -105,6 +102,11 @@ button{color:inherit}
 .pill:hover{border-color:var(--fg)}
 .pill:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .pill[data-set],.pill.on{border-color:var(--acc);color:var(--acc);background:var(--soft)}
+/* PILL-TOGGLE: a toggle pill shows its state with a filled dot, so it reads as
+   on/off rather than as a menu that opens. */
+button.pill[aria-pressed="true"]{border-color:var(--acc);color:var(--acc);background:var(--soft)}
+button.pill[aria-pressed="true"]::before{content:'';width:6px;height:6px;border-radius:50%;
+ background:currentColor;flex:none}
 /* the round icon button that leads the row, as Dribbble does */
 .filter-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;
  width:40px;height:40px;border:1px solid var(--edge);border-radius:999px;
@@ -1449,10 +1451,15 @@ function setAnimFilter(v){
  run(true);
 }
 
+/* MOBILE-OPEN-FILTERS: on a phone the filter row is the primary control, so it
+   starts open. On desktop it stays collapsed behind the Filters button, where
+   the grid is the focus. */
+const MOBILE_Q = window.matchMedia('(max-width:760px)');
 function setFiltersOpen(open){
  filterPanel.hidden=!open;
  filterBtn.setAttribute('aria-expanded',String(open));
 }
+if(MOBILE_Q.matches) setFiltersOpen(true);
 
 /* FILTER-SUMMARY: describe every filter that is actually in effect, so the
    panel does not have to be opened to know what is applied. Each entry carries

@@ -82,22 +82,22 @@ button{color:inherit}
    Category / Tags / Color row. Each pill is a native select styled to look like
    a pill with a chevron, so it keeps the platform picker on mobile (which is far
    better than a custom dropdown) while looking like a chip row on desktop. */
-.filters{gap:8px;align-items:center;flex-wrap:nowrap;overflow-x:auto;
- padding:12px 0 2px;border-top:1px solid var(--edge);
- scrollbar-width:none;overscroll-behavior-x:contain}
-.filters::-webkit-scrollbar{display:none}
+.filters{gap:9px;align-items:center;flex-wrap:wrap;
+ padding:12px 0 2px;border-top:1px solid var(--edge)}
 .filter-field{display:flex;align-items:center;gap:0;flex:none}
 .filter-field>label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-.pill{display:inline-flex;align-items:center;gap:7px;flex:none;
- padding:0 15px;height:40px;border:1px solid var(--edge);border-radius:999px;
- background-color:var(--card);color:var(--fg);font-size:13.5px;font-weight:600;cursor:pointer;
+/* PILL-SIZE: bigger targets, and the row wraps to two lines instead of
+   scrolling sideways, so every filter is visible without a horizontal swipe. */
+.pill{display:inline-flex;align-items:center;gap:8px;flex:none;
+ padding:0 18px;height:46px;border:1px solid var(--edge);border-radius:999px;
+ background-color:var(--card);color:var(--fg);font-size:15px;font-weight:600;cursor:pointer;
  -webkit-appearance:none;appearance:none}
 /* PILL-CHEVRON: only a select gets the chevron. Animated / Still / Hide
    unavailable are toggles, not dropdowns, so they must not imply a menu. */
 #hdr .filters select.pill{background-color:var(--card);
  background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
- background-repeat:no-repeat;background-position:right 11px center;background-size:13px;
- border-radius:999px;padding:0 31px 0 13px;min-height:40px}
+ background-repeat:no-repeat;background-position:right 13px center;background-size:14px;
+ border-radius:999px;padding:0 36px 0 16px;min-height:46px;font-size:15px}
 #hdr .filters select.pill[data-set]{border-color:var(--acc);color:var(--acc);background-color:var(--soft)}
 .pill:hover{border-color:var(--fg)}
 .pill:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
@@ -105,13 +105,13 @@ button{color:inherit}
 /* PILL-TOGGLE: a toggle pill shows its state with a filled dot, so it reads as
    on/off rather than as a menu that opens. */
 button.pill[aria-pressed="true"]{border-color:var(--acc);color:var(--acc);background:var(--soft)}
-button.pill[aria-pressed="true"]::before{content:'';width:6px;height:6px;border-radius:50%;
+button.pill[aria-pressed="true"]::before{content:'';width:7px;height:7px;border-radius:50%;
  background:currentColor;flex:none}
 /* the round icon button that leads the row, as Dribbble does */
 .filter-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;
- width:40px;height:40px;border:1px solid var(--edge);border-radius:999px;
+ width:46px;height:46px;border:1px solid var(--edge);border-radius:999px;
  background:var(--card);color:var(--fg);cursor:pointer;padding:0}
-.filter-icon svg{width:18px;height:18px}
+.filter-icon svg{width:20px;height:20px}
 .filter-icon:hover{border-color:var(--fg)}
 .filter-icon:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .filter-icon[aria-pressed="true"],.filter-icon.on{border-color:var(--acc);color:var(--acc);background:var(--soft)}
@@ -127,13 +127,10 @@ button.pill[aria-pressed="true"]::before{content:'';width:6px;height:6px;border-
  #hdr .mast-action{min-height:38px;padding-inline:10px;font-size:13px;gap:6px}
  #hdr #q{font-size:16px}
  /* MOBILE-STATIC-FILTERS: the header must not stick on mobile, so the filter
-    row scrolls away with the page instead of eating the viewport. The pill row
-    itself scrolls horizontally, which is what keeps one line on a narrow screen. */
+    row scrolls away with the page instead of eating the viewport. */
  #hdr{position:static}
  #filterpanel{max-height:none;overflow:visible}
  .filters{padding-bottom:6px}
- .pill,.filter-icon{height:38px;font-size:13px}
- .filter-icon{width:38px}
 }
 @media(max-width:390px){
  #hdr .brand{gap:5px}

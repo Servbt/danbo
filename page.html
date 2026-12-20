@@ -2666,6 +2666,22 @@ function nextAllowed(from,d){
  return -1;
 }
 
+/* SWIPE-INTO-RECS: the viewer pages through `posts`, which is the grid or the
+   list the image was opened from. The related-posts carousel under the image is
+   a separate list, so swiping past the end used to stop dead even though more
+   images were on screen. When the current list runs out, continue into the
+   related posts of the image we are on, which is what a user swiping forward
+   expects to see next.
+
+   Only forwards: swiping back from a rec list returns to the list it came from,
+   because `posts` is swapped back rather than merged. */
+function recListFor(p){
+ if(!p) return null;
+ const ctx='rec:'+p.id;
+ const list=recPosts.get(ctx);
+ return (list && list.length)?{ctx, list}:null;
+}
+
 async function step(d){
  if(!d||curIdx<0)return;
  let n=nextAllowed(curIdx,d);
@@ -2674,6 +2690,45 @@ async function step(d){
   await run(false);
   if(!view.classList.contains('open'))return;
   n=nextAllowed(curIdx,d);
+ }
+ if(n<0 && d>0){
+  // SWIPE-INTO-RECS: the list is exhausted, but the related-posts carousel may
+  // hold more images. Continue into it rather than stopping at the last grid
+  // image. The rec list becomes the active list, so the filmstrip and the
+  // history entries follow it like any other context.
+  const rec=recListFor(posts[curIdx]);
+  if(rec){
+   const first=rec.list.findIndex(p=>!(hideGone&&postUnavailable(p)));
+   if(first>=0){
+    viewPosts[rec.ctx]=rec.list;
+    activeCtx=rec.ctx;
+    posts=rec.list;
+    curIdx=first;
+    navPushPage();
+    const rp=posts[curIdx];
+    renderView();
+    if(!isRemotePost(rp))await hydratePost(rp);
+    if(viewerPost===rp&&view.classList.contains('open'))renderView();
+    return;
+   }
+  }
+ }
+ if(n<0 && d<0 && typeof activeCtx==='string' && activeCtx.indexOf('rec:')===0){
+  // SWIPE-INTO-RECS: stepping back past the first related post returns to the
+  // list the rec carousel was opened from, instead of dead-ending. The rec list
+  // was reached from `_main`, which is still intact in viewPosts.
+  const back=viewPosts['_main'];
+  if(back && back.length){
+   activeCtx='_main';
+   posts=back;
+   curIdx=Math.max(0,back.length-1);
+   navPushPage();
+   const bp=posts[curIdx];
+   renderView();
+   if(!isRemotePost(bp))await hydratePost(bp);
+   if(viewerPost===bp&&view.classList.contains('open'))renderView();
+   return;
+  }
  }
  if(n<0)return;
  curIdx=n;

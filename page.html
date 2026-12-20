@@ -266,12 +266,7 @@ nav button #navsrcic{width:21px;border:1px solid currentColor;border-radius:4px;
  /* BIGGER-MEDIA: taller stage so the image can fill more of the screen */
  /* BIGGER-DETAIL: raise the ceiling; a wide screen can now fill it. */
  width:100%;height:clamp(380px,82vh,1180px);height:clamp(380px,82svh,1180px);
- /* SWIPE-TRACKING: pan-y let the browser claim horizontal gestures, so a
-    sideways swipe cancelled the touch sequence (touchcancel) before touchend
-    ran and the paging handler never fired. Vertical scrolling is still the
-    browser's, which is what this was for. */
- overflow:hidden;background:var(--v-mat);border:1px solid var(--v-line);border-radius:12px;
- touch-action:pan-y}
+ overflow:hidden;background:var(--v-mat);border:1px solid var(--v-line);border-radius:12px;touch-action:pan-y pinch-zoom}
 .vstage img,.vstage video{display:block;max-width:100%;max-height:100%;object-fit:contain}
 img.viewer-preview{width:100%;height:100%}
 .vstage video{width:100%;height:100%;background:#101010}
@@ -2808,28 +2803,8 @@ let swipeStart=null;
    which read as "swiping back goes to the gallery". Record that a swipe just
    happened and let the click handler ignore the next one. */
 let swipeJustFired=0;
-/* SWIPE-ON-MOVE: act during touchmove rather than waiting for touchend. On
-   mobile Safari the browser can end a gesture with touchcancel instead of
-   touchend, which silently dropped every swipe. Firing once per gesture as soon
-   as the threshold is crossed is also what makes the paging feel immediate. */
-let swipeDone=false;
 $('vstage').addEventListener('touchstart',e=>{
  swipeStart=e.touches.length===1&&!e.target.closest('button,video')?e.touches[0]:null;
- swipeDone=false;
-},{passive:true});
-$('vstage').addEventListener('touchmove',e=>{
- if(!swipeStart||swipeDone||e.touches.length!==1)return;
- const t=e.touches[0];
- const dx=t.clientX-swipeStart.clientX,dy=t.clientY-swipeStart.clientY;
- // SWIPE-DEBUG: temporary readout so a real device can confirm the gesture is
- // reaching this handler at all. Removed once swiping is confirmed working.
- const dbg=$('vnotice');
- if(dbg) dbg.textContent='swipe dx='+Math.round(dx)+' dy='+Math.round(dy);
- if(Math.abs(dx)>60&&Math.abs(dx)>2*Math.abs(dy)){
-  swipeDone=true;
-  swipeJustFired=Date.now();
-  step(dx<0?1:-1);
- }
 },{passive:true});
 $('vstage').addEventListener('touchend',e=>{
  if(!swipeStart)return;
@@ -2837,8 +2812,7 @@ $('vstage').addEventListener('touchend',e=>{
  const dx=touch.clientX-swipeStart.clientX,dy=touch.clientY-swipeStart.clientY;
  swipeStart=null;
  if(e.touches.length)return;
- // Fallback for a gesture that never produced a qualifying touchmove.
- if(!swipeDone&&Math.abs(dx)>60&&Math.abs(dx)>2*Math.abs(dy)){
+ if(Math.abs(dx)>60&&Math.abs(dx)>2*Math.abs(dy)){
   swipeJustFired=Date.now();
   step(dx<0?1:-1);
  }

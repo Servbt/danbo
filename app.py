@@ -492,7 +492,16 @@ class H(BaseHTTPRequestHandler):
     def _auth(self, p):
         if not TOKEN:
             return True
-        return p.get("k", [""])[0] == TOKEN
+        if p.get("k", [""])[0] == TOKEN:
+            return True
+        # TOKEN-COOKIE: a link with ?k= is awkward to keep clicking, and the
+        # bare hostname 401s. Accept the token from a cookie too, which the
+        # ?k= visit sets, so one click is enough from then on.
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            name, _, val = part.strip().partition("=")
+            if name == "danbo_k" and val == TOKEN:
+                return True
+        return False
 
     def do_HEAD(self):
         self.do_GET()
@@ -505,7 +514,15 @@ class H(BaseHTTPRequestHandler):
         if not self._auth(p):
             return self._send(401, json.dumps({"error": "unauthorized — append ?k=<token>"}))
         if u.path == "/":
-            return self._send(200, page_html(), "text/html; charset=utf-8")
+            # TOKEN-COOKIE: remember the token from ?k= so later visits to the
+            # bare hostname work without the query string.
+            extra = {}
+            if TOKEN and p.get("k", [""])[0] == TOKEN:
+                extra["Set-Cookie"] = (
+                    f"danbo_k={TOKEN}; Path=/; Max-Age=31536000; "
+                    "Secure; SameSite=Lax")
+            return self._send(200, page_html(), "text/html; charset=utf-8",
+                              extra=extra)
         if u.path == "/api/stats":
             return self._send(200, json.dumps(STATS))
 

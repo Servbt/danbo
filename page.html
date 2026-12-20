@@ -65,24 +65,6 @@ button{color:inherit}
 #filterpanel{padding-bottom:16px}
 .filters{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:flex-end;border-top:1px solid var(--edge);padding-top:14px}
 .filter-field{display:grid;gap:4px;font-size:12px;color:var(--dim);font-weight:600}
-/* RESET-FILTERS-CSS: sits with the controls, visually secondary to them. */
-.filter-reset{align-self:end;justify-self:start;padding:8px 14px;font-size:13px;font-weight:650;
- border:1px solid var(--edge);border-radius:9px;background:transparent;color:var(--fg);cursor:pointer}
-.filter-reset:hover{border-color:var(--acc);color:var(--acc)}
-.filter-reset:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-/* ANIM-BUTTONS: match the reset button, but show the active filter clearly. */
-.animbtn{align-self:end;justify-self:start;padding:8px 14px;font-size:13px;font-weight:650;
- border:1px solid var(--edge);border-radius:9px;background:transparent;color:var(--fg);cursor:pointer}
-.animbtn:hover{border-color:var(--acc);color:var(--acc)}
-.animbtn:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-.animbtn.on{background:var(--soft);border-color:var(--acc);color:var(--acc)}
-/* FILTER-GROUPS: a labelled cluster so the toggles read as one control, not a
-   row of unrelated buttons. The label sits above, like the select fields. */
-.filter-group{display:grid;gap:4px;justify-items:start}
-.filter-group-label{font-size:12px;color:var(--dim);font-weight:600}
-.filter-group{grid-auto-flow:column;grid-template-rows:auto auto;column-gap:6px;align-items:end}
-.filter-group .filter-group-label{grid-row:1;grid-column:1/-1}
-.filter-group .animbtn{grid-row:2}
 /* FILTER-SUMMARY: applied filters as removable chips. Hidden when nothing is
    set, so the panel stays quiet by default. */
 .chips{display:flex;flex-wrap:wrap;gap:6px;padding:12px 0 0}
@@ -96,6 +78,41 @@ button{color:inherit}
 .chip:hover .x{opacity:1}
 #hdr .filters select{color:var(--fg);border:1px solid var(--edge);background:var(--card);border-radius:4px;
  min-height:38px;padding:0 8px;font-size:14px;font-weight:500}
+/* DRIBBBLE-PILLS: the filter row is one line of rounded pills, like Dribbble's
+   Category / Tags / Color row. Each pill is a native select styled to look like
+   a pill with a chevron, so it keeps the platform picker on mobile (which is far
+   better than a custom dropdown) while looking like a chip row on desktop. */
+.filters{gap:8px;align-items:center;flex-wrap:nowrap;overflow-x:auto;
+ padding:12px 0 2px;border-top:1px solid var(--edge);
+ scrollbar-width:none;overscroll-behavior-x:contain}
+.filters::-webkit-scrollbar{display:none}
+.filter-field{display:flex;align-items:center;gap:0;flex:none}
+.filter-field>label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.pill{display:inline-flex;align-items:center;gap:7px;flex:none;
+ padding:0 13px;height:40px;border:1px solid var(--edge);border-radius:999px;
+ background-color:var(--card);color:var(--fg);font-size:13.5px;font-weight:600;cursor:pointer;
+ -webkit-appearance:none;appearance:none;
+ background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+ background-repeat:no-repeat;background-position:right 11px center;background-size:13px;
+ padding-right:31px}
+/* the select-specific rule above sets a flat background; the pill needs its
+   chevron back, so restate the background here with higher specificity */
+#hdr .filters select.pill{background-color:var(--card);
+ background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+ background-repeat:no-repeat;background-position:right 11px center;background-size:13px;
+ border-radius:999px;padding:0 31px 0 13px;min-height:40px}
+#hdr .filters select.pill[data-set]{border-color:var(--acc);color:var(--acc);background-color:var(--soft)}
+.pill:hover{border-color:var(--fg)}
+.pill:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.pill[data-set],.pill.on{border-color:var(--acc);color:var(--acc);background:var(--soft)}
+/* the round icon button that leads the row, as Dribbble does */
+.filter-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;
+ width:40px;height:40px;border:1px solid var(--edge);border-radius:999px;
+ background:var(--card);color:var(--fg);cursor:pointer;padding:0}
+.filter-icon svg{width:18px;height:18px}
+.filter-icon:hover{border-color:var(--fg)}
+.filter-icon:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.filter-icon[aria-pressed="true"],.filter-icon.on{border-color:var(--acc);color:var(--acc);background:var(--soft)}
 #hdr #noai{min-height:38px}
 #meta{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:9px;color:var(--dim);font-size:12px}
 #meta:empty{display:none}
@@ -107,7 +124,14 @@ button{color:inherit}
  #hdr .wrap{grid-column:1/-1;grid-row:2}
  #hdr .mast-action{min-height:38px;padding-inline:10px;font-size:13px;gap:6px}
  #hdr #q{font-size:16px}
- #filterpanel{max-height:calc(100dvh - 185px);overflow-y:auto}
+ /* MOBILE-STATIC-FILTERS: the header must not stick on mobile, so the filter
+    row scrolls away with the page instead of eating the viewport. The pill row
+    itself scrolls horizontally, which is what keeps one line on a narrow screen. */
+ #hdr{position:static}
+ #filterpanel{max-height:none;overflow:visible}
+ .filters{padding-bottom:6px}
+ .pill,.filter-icon{height:38px;font-size:13px}
+ .filter-icon{width:38px}
 }
 @media(max-width:390px){
  #hdr .brand{gap:5px}
@@ -524,13 +548,19 @@ body[data-src-theme="rule34"]{
  </div>
  <div id="filterpanel" hidden>
   <!-- FILTER-SUMMARY: what is actually applied, visible without opening the
-       panel, and each chip removable on its own. The panel below is for
-       changing filters; this row is for seeing and undoing them. -->
+       panel, and each chip removable on its own. -->
   <div id="filterchips" class="chips" aria-live="polite"></div>
+  <!-- DRIBBBLE-PILLS: one scrolling row of pills. The icon button leads, then
+       each filter as a pill. Native selects keep the OS picker on mobile. -->
   <div class="filters" role="group" aria-label="Search filters">
-  <div class="filter-field"><label for="sort">Sort by</label><select id="sort">
+  <button id="filterreset" type="button" class="filter-icon" title="Reset all filters" aria-label="Reset all filters">
+   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+    <path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/>
+   </svg>
+  </button>
+  <div class="filter-field"><label for="sort">Sort by</label><select id="sort" class="pill">
    <option value="score">Top scored</option>
-   <option value="hot">🔥 Hot</option>
+   <option value="hot">Hot</option>
    <option value="date">Newest upload</option>
    <option value="date_asc">Oldest upload</option>
    <option value="id">Newest id</option>
@@ -540,12 +570,12 @@ body[data-src-theme="rule34"]{
    <option value="favtime_asc">Oldest favorited</option>
    <option value="random">Random</option>
   </select></div>
-  <div class="filter-field"><label for="rating">Rating</label><select id="rating">
+  <div class="filter-field"><label for="rating">Rating</label><select id="rating" class="pill">
    <option value="">Any rating</option><option value="g">General</option>
    <option value="s">Sensitive</option><option value="q">Questionable</option>
    <option value="e">Explicit</option>
   </select></div>
-  <div class="filter-field"><label for="age">Uploaded</label><select id="age">
+  <div class="filter-field"><label for="age">Uploaded</label><select id="age" class="pill">
    <option value="">All time</option>
    <option value="1d">Last 24 hours</option>
    <option value="1w">Last week</option>
@@ -553,24 +583,11 @@ body[data-src-theme="rule34"]{
    <option value="3m">Last 3 months</option>
    <option value="1y">Last year</option>
   </select></div>
-  <button id="noai" type="button" aria-pressed="false" style="display:none">Hide AI posts</button>
-  <!-- FILTER-GROUPS: media toggles are one labelled group, so it is obvious
-       they are alternatives rather than a row of unrelated buttons. Hot lives
-       in the Sort dropdown above, where it belongs. -->
-  <div class="filter-group" role="group" aria-label="Media type">
-   <span class="filter-group-label">Media</span>
-   <button id="animonly" type="button" class="animbtn" aria-pressed="false">Animated</button>
-   <button id="animnone" type="button" class="animbtn" aria-pressed="false">Still</button>
-  </div>
-  <div class="filter-group" role="group" aria-label="Availability">
-   <span class="filter-group-label">Show</span>
-   <!-- HIDE-UNAVAILABLE: drop posts whose image cannot load at all (dead source,
-        no recoverable md5). Client-side only, so it also covers cached pages. -->
-   <button id="hidegone" type="button" class="animbtn" aria-pressed="false"
-           title="Hide posts whose image cannot be loaded">Hide unavailable</button>
-  </div>
-  <!-- RESET-FILTERS: restore every filter to its default in one tap. -->
-  <button id="filterreset" type="button" class="filter-reset">Reset all</button>
+  <button id="noai" type="button" class="pill" aria-pressed="false" style="display:none">Hide AI</button>
+  <button id="animonly" type="button" class="pill" aria-pressed="false">Animated</button>
+  <button id="animnone" type="button" class="pill" aria-pressed="false">Still</button>
+  <button id="hidegone" type="button" class="pill" aria-pressed="false"
+          title="Hide posts whose image cannot be loaded">Hide unavailable</button>
   </div>
   <div id="meta"></div>
  </div>
@@ -745,7 +762,14 @@ const q=$('q'),ac=$('ac'),g=$('grid'),meta=$('meta'),sortEl=$('sort'),
  empty=$('empty'),view=$('view'),vimg=$('vimg'),vtags=$('vtags'),vchips=$('vchips'),
  vlinks=$('vlinks'),vpos=$('vpos'),vfav=$('vfav'),strip=$('strip'),topBtn=$('top');
 
-const TOK=new URLSearchParams(location.search).get('k');
+/* TOKEN-COOKIE: the token may arrive as ?k= or already be in the danbo_k
+   cookie. Reading it from the cookie means the bare hostname works after the
+   first ?k= visit, instead of loading a shell whose API calls all 401. */
+function readTokenCookie(){
+ const m=document.cookie.match(/(?:^|;\s*)danbo_k=([^;]+)/);
+ return m?decodeURIComponent(m[1]):null;
+}
+const TOK=new URLSearchParams(location.search).get('k')||readTokenCookie();
 const K=TOK?'&k='+encodeURIComponent(TOK):'';
 let posts=[],page=0,loading=false,viewMode='search',curIdx=-1,favSet=new Set();
 // Which world the whole app is pointed at. Persisted so a refresh keeps it.
@@ -1478,6 +1502,11 @@ function syncHeader(){
  const favorites=viewMode==='favs';
  favbtn.classList.toggle('on',favorites);
  favbtn.setAttribute('aria-pressed',String(favorites));
+ // DRIBBBLE-PILLS: a pill lights up when it is not at its default, so the row
+ // itself shows what is applied without opening anything.
+ sortEl.toggleAttribute('data-set',sortEl.value!=='score');
+ ratingEl.toggleAttribute('data-set',!!ratingEl.value);
+ ageEl.toggleAttribute('data-set',!!ageEl.value);
  // FILTER-SUMMARY: one source of truth for "what is applied". The old count
  // missed the media toggle and Hide unavailable, so the badge under-reported.
  const active=activeFilters().length;

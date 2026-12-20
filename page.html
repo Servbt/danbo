@@ -76,6 +76,24 @@ button{color:inherit}
 .animbtn:hover{border-color:var(--acc);color:var(--acc)}
 .animbtn:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .animbtn.on{background:var(--soft);border-color:var(--acc);color:var(--acc)}
+/* FILTER-GROUPS: a labelled cluster so the toggles read as one control, not a
+   row of unrelated buttons. The label sits above, like the select fields. */
+.filter-group{display:grid;gap:4px;justify-items:start}
+.filter-group-label{font-size:12px;color:var(--dim);font-weight:600}
+.filter-group{grid-auto-flow:column;grid-template-rows:auto auto;column-gap:6px;align-items:end}
+.filter-group .filter-group-label{grid-row:1;grid-column:1/-1}
+.filter-group .animbtn{grid-row:2}
+/* FILTER-SUMMARY: applied filters as removable chips. Hidden when nothing is
+   set, so the panel stays quiet by default. */
+.chips{display:flex;flex-wrap:wrap;gap:6px;padding:12px 0 0}
+.chips:empty{display:none}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:5px 8px 5px 10px;
+ border:1px solid var(--acc);border-radius:999px;background:var(--soft);color:var(--acc);
+ font-size:12px;font-weight:650;line-height:1;cursor:pointer}
+.chip:hover{background:var(--acc);color:var(--card)}
+.chip:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.chip .x{font-size:14px;line-height:1;opacity:.8}
+.chip:hover .x{opacity:1}
 #hdr .filters select{color:var(--fg);border:1px solid var(--edge);background:var(--card);border-radius:4px;
  min-height:38px;padding:0 8px;font-size:14px;font-weight:500}
 #hdr #noai{min-height:38px}
@@ -505,6 +523,10 @@ body[data-src-theme="rule34"]{
   </button>
  </div>
  <div id="filterpanel" hidden>
+  <!-- FILTER-SUMMARY: what is actually applied, visible without opening the
+       panel, and each chip removable on its own. The panel below is for
+       changing filters; this row is for seeing and undoing them. -->
+  <div id="filterchips" class="chips" aria-live="polite"></div>
   <div class="filters" role="group" aria-label="Search filters">
   <div class="filter-field"><label for="sort">Sort by</label><select id="sort">
    <option value="score">Top scored</option>
@@ -532,21 +554,23 @@ body[data-src-theme="rule34"]{
    <option value="1y">Last year</option>
   </select></div>
   <button id="noai" type="button" aria-pressed="false" style="display:none">Hide AI posts</button>
-  <!-- ANIM-BUTTONS: filter the grid by media type. Mutually exclusive; tapping
-       the active one clears the filter. -->
-  <!-- HOT-BUTTON: jumps the sort to Danbooru's order:rank. Tapping it while
-       already on Hot returns to the default sort, so it behaves like a toggle
-       rather than a one-way switch. -->
-  <button id="hotbtn" type="button" class="animbtn" aria-pressed="false"
-          title="High-scoring and recent, using Danbooru's order:rank formula">🔥 Hot</button>
-  <button id="animonly" type="button" class="animbtn" aria-pressed="false">Animated only</button>
-  <button id="animnone" type="button" class="animbtn" aria-pressed="false">Still images only</button>
-  <!-- HIDE-UNAVAILABLE: drop posts whose image cannot load at all (dead source,
-       no recoverable md5). Client-side only, so it also covers cached pages. -->
-  <button id="hidegone" type="button" class="animbtn" aria-pressed="false"
-          title="Hide posts whose image cannot be loaded">Hide unavailable</button>
+  <!-- FILTER-GROUPS: media toggles are one labelled group, so it is obvious
+       they are alternatives rather than a row of unrelated buttons. Hot lives
+       in the Sort dropdown above, where it belongs. -->
+  <div class="filter-group" role="group" aria-label="Media type">
+   <span class="filter-group-label">Media</span>
+   <button id="animonly" type="button" class="animbtn" aria-pressed="false">Animated</button>
+   <button id="animnone" type="button" class="animbtn" aria-pressed="false">Still</button>
+  </div>
+  <div class="filter-group" role="group" aria-label="Availability">
+   <span class="filter-group-label">Show</span>
+   <!-- HIDE-UNAVAILABLE: drop posts whose image cannot load at all (dead source,
+        no recoverable md5). Client-side only, so it also covers cached pages. -->
+   <button id="hidegone" type="button" class="animbtn" aria-pressed="false"
+           title="Hide posts whose image cannot be loaded">Hide unavailable</button>
+  </div>
   <!-- RESET-FILTERS: restore every filter to its default in one tap. -->
-  <button id="filterreset" type="button" class="filter-reset">Reset filters</button>
+  <button id="filterreset" type="button" class="filter-reset">Reset all</button>
   </div>
   <div id="meta"></div>
  </div>
@@ -1341,8 +1365,6 @@ function restoreFilters(){
  const get=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
  const set=(el,k)=>{const v=get(k); if(v!==null&&[...el.options].some(o=>o.value===v)) el.value=v;};
  set(sortEl,'danbo-sort');
- /* HOT-BUTTON: reflect a restored Hot sort in the button state. */
- syncHotButton();
  set(ratingEl,'danbo-rating');
  set(ageEl,'danbo-age');
  const ai=get('danbo-noai');
@@ -1371,21 +1393,8 @@ function matchesAnim(p){
 }
 
 /* ANIM-BUTTONS: one button at a time; tapping the active one clears the filter. */
-/* HOT-BUTTON: the button is a shortcut for the sort dropdown, so it stays in
-   sync with whatever the dropdown says rather than holding its own state. */
-function syncHotButton(){
- const b=$('hotbtn'); if(!b)return;
- const on = sortEl.value === 'hot';
- b.classList.toggle('on', on);
- b.setAttribute('aria-pressed', on?'true':'false');
-}
-function toggleHot(){
- // Toggle: on Hot -> back to the default sort; otherwise switch to Hot.
- sortEl.value = (sortEl.value === 'hot') ? 'score' : 'hot';
- syncHotButton();
- saveFilters();
- run(true);
-}
+/* HOT-BUTTON: Hot is now an option in the Sort dropdown rather than its own
+   button, so there is no separate control to keep in sync. */
 function syncAnimButtons(){
  const o=$('animonly'), n=$('animnone');
  if(o){ o.classList.toggle('on',animFilter==='only');
@@ -1420,14 +1429,61 @@ function setFiltersOpen(open){
  filterPanel.hidden=!open;
  filterBtn.setAttribute('aria-expanded',String(open));
 }
+
+/* FILTER-SUMMARY: describe every filter that is actually in effect, so the
+   panel does not have to be opened to know what is applied. Each entry carries
+   the action that clears just that one filter.
+
+   Sort is included only when it is not the default, because "Top scored" is
+   the resting state and a chip for it would be noise. */
+function activeFilters(){
+ const out=[];
+ const sortLabel=sortEl.options[sortEl.selectedIndex]?.textContent||'';
+ if(sortEl.value!=='score') out.push({label:sortLabel, clear:()=>{sortEl.value='score';}});
+ if(ratingEl.value){
+  const t=ratingEl.options[ratingEl.selectedIndex]?.textContent||'';
+  out.push({label:'Rating: '+t, clear:()=>{ratingEl.value='';}});
+ }
+ if(ageEl.value){
+  const t=ageEl.options[ageEl.selectedIndex]?.textContent||'';
+  out.push({label:t, clear:()=>{ageEl.value='';}});
+ }
+ if(animFilter) out.push({label:animFilter==='only'?'Animated':'Still only',
+                          clear:()=>{animFilter='';syncAnimButtons();}});
+ if(hideGone) out.push({label:'Hiding unavailable', clear:()=>{setHideGone(false);}});
+ if(src==='rule34'&&noAI) out.push({label:'Hiding AI', clear:()=>{noAI=false;syncNoAI();}});
+ return out;
+}
+
+function syncFilterChips(){
+ const box=$('filterchips');
+ if(!box) return;
+ const list=activeFilters();
+ box.replaceChildren(...list.map(f=>{
+  const b=document.createElement('button');
+  b.type='button';
+  b.className='chip';
+  b.title='Remove this filter';
+  b.innerHTML=`<span>${esc(f.label)}</span><span class="x" aria-hidden="true">×</span>`;
+  b.addEventListener('click',()=>{
+   f.clear();
+   saveFilters();
+   syncHeader();
+   run(true);
+  });
+  return b;
+ }));
+}
 function syncHeader(){
  const favorites=viewMode==='favs';
  favbtn.classList.toggle('on',favorites);
  favbtn.setAttribute('aria-pressed',String(favorites));
- const active=[sortEl,ratingEl,ageEl,countEl].filter(el=>el.selectedIndex>0).length+
-  Number(src==='rule34' && noAI);
+ // FILTER-SUMMARY: one source of truth for "what is applied". The old count
+ // missed the media toggle and Hide unavailable, so the badge under-reported.
+ const active=activeFilters().length;
  filterBtn.toggleAttribute('data-active',active>0);
  filterBtn.setAttribute('aria-label',active?'Filters, '+active+' active':'Filters');
+ syncFilterChips();
 }
 /* RESET-FILTERS: put every filter back to its default and reload once.
    The search text and the source are left alone — they are not filters. */
@@ -1440,8 +1496,6 @@ function resetFilters(reload){
  animFilter=''; syncAnimButtons();
  /* HIDE-UNAVAILABLE: also a filter, so reset clears it. */
  hideGone=false; setHideGone(false);
- /* HOT-BUTTON: resetting filters also clears Hot. */
- syncHotButton();
  const b=$('noai');
  if(b){ b.classList.remove('on'); b.setAttribute('aria-pressed','false');
         b.style.background=''; b.style.color=''; b.style.borderColor=''; }
@@ -1915,17 +1969,19 @@ $('navsrc').addEventListener('click',async ()=>{
  }catch(e){}
 });
 /* one time control for both worlds; the AI toggle is rule34-only */
+function syncNoAI(){
+ const b=$('noai');
+ if(!b) return;
+ b.classList.toggle('on',noAI);
+ b.setAttribute('aria-pressed',noAI?'true':'false');
+}
 $('noai').addEventListener('click',()=>{
  noAI=!noAI;
- $('noai').classList.toggle('on',noAI);
- $('noai').setAttribute('aria-pressed',noAI?'true':'false');
+ syncNoAI();
  saveFilters();
  run(true);
 });
-sortEl.addEventListener('change',()=>{saveFilters();syncHotButton();run(true)});
-/* HOT-BUTTON */
-const hb=$('hotbtn');
-if(hb) hb.addEventListener('click',toggleHot);
+sortEl.addEventListener('change',()=>{saveFilters();run(true)});
 /* ANIM-BUTTONS: mutually exclusive media-type filters. */
 const ao=$('animonly'), an=$('animnone');
 if(ao) ao.addEventListener('click',()=>setAnimFilter('only'));

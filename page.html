@@ -1679,15 +1679,10 @@ async function loadHistory(){
  * that entry WITHOUT pushing again (restoring=true guards against a loop).
  *
  * Deliberately NOT pushed:
+ *   - paging between posts in the viewer (step) — otherwise Back would walk
+ *     through dozens of images before closing the viewer, which is annoying;
+ *     instead the viewer is a single history entry.
  *   - autocomplete picks, input typing, and lazy-load scrolling.
- *
- * VIEWER-HISTORY: paging inside the viewer DOES push an entry, so Back walks
- * back through the images you looked at instead of closing the viewer straight
- * to the grid. The entry records the post id, so returning to it re-opens that
- * exact image. To stop a long swipe session from burying the grid dozens of
- * entries deep, consecutive paging entries are collapsed: only the last
- * NAV_COLLAPSE_MS of paging is kept as separate steps, and older ones are
- * replaced in place.
  * ------------------------------------------------------------------------- */
 
 let restoring = false;        // true while applying a popstate
@@ -1725,35 +1720,6 @@ function navPush(extra) {
   try {
     history.pushState(navState(extra), '');
     navDepth++;
-  } catch (e) {}
-}
-
-/* VIEWER-HISTORY: record a page step so Back returns to the previous image.
- *
- * Every step is a real entry, so Back is exact. The only concession is depth:
- * swiping through 40 images would otherwise put 40 entries between the viewer
- * and the grid. Once the trail exceeds NAV_MAX_STEPS, the oldest paging entry is
- * dropped by replacing the entry below the current one, which keeps the recent
- * history intact -- the images you just looked at -- while bounding the total.
- */
-const NAV_MAX_STEPS = 12;
-let navPageAt = 0;
-let navPageSteps = 0;
-
-function navPushPage() {
-  if (restoring) return;
-  navPageAt = Date.now();
-  try {
-    if (navPageSteps >= NAV_MAX_STEPS) {
-      // At the cap: overwrite the current entry rather than growing further.
-      // Back still returns to the previous image; the trail just stops
-      // lengthening, so the grid is never more than NAV_MAX_STEPS away.
-      history.replaceState(navState(), '');
-    } else {
-      history.pushState(navState(), '');
-      navDepth++;
-      navPageSteps++;
-    }
   } catch (e) {}
 }
 
@@ -2628,9 +2594,6 @@ function restoreMainGrid(){
 
 function closeView(noHistory){
  clearViewerImage(vimg);
- // VIEWER-HISTORY: leaving the viewer ends this paging session, so the next
- // one starts with a fresh budget.
- navPageSteps = 0;
  const video=$('vstage').querySelector('video');
  if(video){video.pause();video.remove()}
  delete $('vstage').dataset.media;
@@ -2677,8 +2640,6 @@ async function step(d){
  }
  if(n<0)return;
  curIdx=n;
- // VIEWER-HISTORY: record the step so Back returns to the image just left.
- navPushPage();
  const p=posts[curIdx];
  renderView();
  if(!isRemotePost(p))await hydratePost(p);

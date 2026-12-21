@@ -449,6 +449,19 @@ def page_html():
         return f"<h1>page.html missing</h1><pre>{e}</pre>"
 
 
+def _media_cache_header(ctype):
+    """Cache policy for served media.
+
+    UGOIRA-CACHE: a transcoded video is regenerated when the encoder changes, but
+    a 24h max-age meant a browser kept the old broken file and never asked again.
+    Video gets a short TTL so a fixed transcode actually reaches the client;
+    images keep the long one.
+    """
+    if (ctype or "").startswith("video/"):
+        return "public, max-age=300"
+    return "public, max-age=86400"
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -1417,10 +1430,10 @@ class H(BaseHTTPRequestHandler):
                 return self._send(206, data[a:b + 1], ctype, {
                     "Accept-Ranges": "bytes",
                     "Content-Range": f"bytes {a}-{b}/{total}",
-                    "X-Danbo-Cache": "hit"}, cache="public, max-age=86400")
+                    "X-Danbo-Cache": "hit"}, cache=_media_cache_header(ctype))
         return self._send(200, data, ctype,
                           {"Accept-Ranges": "bytes", "X-Danbo-Cache": "hit"},
-                          cache="public, max-age=86400")
+                          cache=_media_cache_header(ctype))
 
     def _ugoira_thumb(self, post_id, kind, rng=None):
         """Make a grid thumbnail from a ugoira's source zip first frame.
@@ -1626,7 +1639,7 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(length))
             self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Cache-Control", "private, max-age=86400")
+            self.send_header("Cache-Control", _media_cache_header(ctype))
             self.send_header("X-Content-Type-Options", "nosniff")
             if code == 206:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
@@ -1708,7 +1721,7 @@ class H(BaseHTTPRequestHandler):
         extra = {"Accept-Ranges": accept or "bytes"}
         if crange:
             extra["Content-Range"] = crange
-        cache = "public, max-age=86400" if (ctype or "").startswith(("image/", "video/")) else "max-age=3600"
+        cache = _media_cache_header(ctype) if (ctype or "").startswith(("image/", "video/")) else "max-age=3600"
         if not clen:
             extra["Content-Length"] = str(len(data))
         self._send(status if status in (200, 206) else 200, data, ctype, extra, cache=cache)

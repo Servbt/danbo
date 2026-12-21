@@ -9,7 +9,7 @@ Feature set rebuilt from the owner's previous UI:
   * top-scored default (the old build shipped newest, which looked wrong)
   * images go through /img so the ?k= token actually gates them
 """
-import hashlib, json, os, random, re, sqlite3, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+import hashlib, json, os, random, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zipfile
 import random as RND
 from collections import OrderedDict
 import select
@@ -1189,6 +1189,13 @@ class H(BaseHTTPRequestHandler):
                 _mp4 = self._ugoira_mp4(_pid, _url, self.headers.get("Range"))
                 if _mp4 is not None:
                     return _mp4
+                # UGOIRA-SOURCE-FALLBACK: Danbooru does not always hold the
+                # compiled webm (deleted or never generated), so the CDN 404s and
+                # the post looks unplayable even though the Pixiv source zip is
+                # available. Build the webm from that zip instead of giving up.
+                _mp4 = self._ugoira_from_source(_pid, self.headers.get("Range"))
+                if _mp4 is not None:
+                    return _mp4
             return self._img(_url, _kind, _pid, self.headers.get("Range"))
         return self._send(404, json.dumps({"error": "not found"}))
 
@@ -1407,6 +1414,77 @@ class H(BaseHTTPRequestHandler):
         return self._send(200, data, ctype,
                           {"Accept-Ranges": "bytes", "X-Danbo-Cache": "hit"},
                           cache="public, max-age=86400")
+
+    def _ugoira_from_source(self, post_id, rng=None):
+        """Build a playable mp4 from a ugoira's Pixiv source zip.
+
+        UGOIRA-SOURCE-FALLBACK: the CDN webm is not always present, but the post
+        still records the original i.pximg.net zip. That zip holds the frame
+        sequence, so it can be encoded directly. Cached like any other ugoira
+        transcode, so the cost is paid once per post.
+        """
+        try:
+            pid = int(post_id)
+        except (TypeError, ValueError):
+            return None
+        try:
+            with closing(sqlite3.connect(DB, timeout=20)) as con:
+                row = con.execute("SELECT source, ext FROM posts WHERE id=?",
+                                  (pid,)).fetchone()
+            if not row or row[1] != "zip":
+                return None
+            source = (row[0] or "").strip()
+            # The recorded source may carry a query string (?original), so test
+            # the PATH for the .zip suffix rather than the whole URL.
+            if "pximg.net" not in source or not urllib.parse.urlsplit(source).path.endswith(".zip"):
+                return None
+            key = "ugoira-src-" + hashlib.sha256(source.encode()).hexdigest()[:32]
+            cached = MC.local_path(key, "ugoira")
+            if cached:
+                return self._serve_file(cached, rng, "video/mp4")
+            with tempfile.TemporaryDirectory() as work:
+                zpath = os.path.join(work, "ugoira.zip")
+                req = urllib.request.Request(
+                    source, headers={"User-Agent": UA,
+                                     "Referer": "https://www.pixiv.net/"})
+                with urllib.request.urlopen(req, timeout=180) as r, open(zpath, "wb") as f:
+                    shutil.copyfileobj(r, f)
+                frames = os.path.join(work, "frames")
+                os.makedirs(frames, exist_ok=True)
+                with zipfile.ZipFile(zpath) as z:
+                    names = sorted(n for n in z.namelist()
+                                   if n.lower().endswith((".jpg", ".jpeg", ".png")))
+                    if not names:
+                        return None
+                    for n in names:
+                        z.extract(n, frames)
+                tmp = os.path.join(work, "converted.mp4")
+                # The zip's frames are numbered; ffmpeg's image2 demuxer needs a
+                # contiguous pattern, so rename to a zero-padded sequence first.
+                seq = os.path.join(work, "seq")
+                os.makedirs(seq, exist_ok=True)
+                for i, n in enumerate(names):
+                    shutil.move(os.path.join(frames, n),
+                                os.path.join(seq, f"{i:05d}{os.path.splitext(n)[1].lower()}"))
+                ext = os.path.splitext(names[0])[1].lower()
+                cmd = [FFMPEG, "-y", "-loglevel", "error",
+                       "-framerate", "12", "-i", os.path.join(seq, f"%05d{ext}"),
+                       "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                       "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.1",
+                       "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an",
+                       "-f", "mp4", tmp]
+                subprocess.run(cmd, check=True, timeout=300,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if os.path.getsize(tmp) <= min(MC.MAX_ORIGINAL, MC.CACHE_CAP):
+                    try:
+                        with open(tmp, "rb") as f:
+                            MC.store(key, "ugoira", key[11:], "mp4", f.read(), "video/mp4")
+                    except (OSError, sqlite3.Error):
+                        pass
+                return self._serve_file(tmp, rng, "video/mp4")
+        except Exception as e:
+            print(f"ugoira source fallback failed for {post_id}: {e}", flush=True)
+            return None
 
     def _ugoira_mp4(self, post_id, url, rng=None, archived=None):
         """Serve an H.264 copy of a ugoira webm, transcoding once and caching.

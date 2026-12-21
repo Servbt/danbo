@@ -1036,7 +1036,23 @@ function loadPreview(img,p){
  const fallback=p.thumb && imgUrl(p.thumb,p.id,'thumb');
  const markGone=()=>{
   const shell=img.closest('.card-media');
-  if(shell)shell.classList.add('gone');
+  if(!shell)return;
+  /* UGOIRA-RETRY: a generated thumbnail can take a few seconds to build the
+     first time, and a browser that cached the earlier 404 keeps showing
+     "Image unavailable" forever. Retry once with a cache-busting parameter
+     before giving up, so a slow first generation still resolves. */
+  if(!shell.dataset.retried){
+   shell.dataset.retried='1';
+   setTimeout(()=>{
+    const retry=url+(url.includes('?')?'&':'?')+'r='+Date.now();
+    const probe=new Image();
+    probe.onload=()=>{img.src=retry;shell.classList.remove('gone')};
+    probe.onerror=()=>shell.classList.add('gone');
+    probe.src=retry;
+   },1200);
+   return;
+  }
+  shell.classList.add('gone');
  };
  if(fallback && fallback!==url){
   img.onerror=()=>{

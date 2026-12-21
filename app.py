@@ -535,7 +535,7 @@ class H(BaseHTTPRequestHandler):
                     f"danbo_k={TOKEN}; Path=/; Max-Age=31536000; "
                     "Secure; SameSite=Lax")
             return self._send(200, page_html(), "text/html; charset=utf-8",
-                              extra=extra)
+                              extra=extra, cache="no-cache")
         if u.path == "/api/stats":
             return self._send(200, json.dumps(STATS))
 

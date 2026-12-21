@@ -215,6 +215,15 @@ def source(uid, entry):
         media = _x_media_url(src_url, ext)
         if media:
             return media, digest, ext, size, "https://x.com/"
+    # UGOIRA-SOURCE-RECOVERY: a ugoira zip is often absent from the CDN while the
+    # original i.pximg.net zip still exists. Prefer that source over a URL that
+    # is known to 404, so the favourite can be saved.
+    if ext == "zip" and "pximg.net" in str(src_url) and urllib.parse.urlsplit(str(src_url)).path.endswith(".zip"):
+        # UGOIRA-SIZE: Danbooru re-compresses the zip it stores, so the Pixiv
+        # original is a different file (14.2 MB vs the recorded 10.0 MB) and
+        # neither its size nor its md5 can match. Both are dropped for this
+        # source; the zip is validated by its container instead.
+        return str(src_url), None, ext, None, "https://www.pixiv.net/"
     url = f"https://cdn.donmai.us/original/{digest[:2]}/{digest[2:4]}/{digest}.{ext}"
     return url, digest, ext, size, ref
 
@@ -265,9 +274,17 @@ def download(url, ref, path, digest=None, size=None, remote=False):
                 with tmp.open("rb") as f:
                     result = hashlib.file_digest(f, "sha256").hexdigest()
         else:
+            # No digest to verify against: validate the container by extension.
+            # UGOIRA-SIZE: a Pixiv ugoira zip lands here, so a zip magic check is
+            # needed alongside the WebM one.
+            suffix = path.suffix[1:].lower()
             with tmp.open("rb") as f:
-                if f.read(4) != b"\x1aE\xdf\xa3":
-                    raise ValueError("invalid WebM")
+                head = f.read(4)
+            if suffix == "zip":
+                if head[:2] != b"PK":
+                    raise ValueError("invalid zip")
+            elif head != b"\x1aE\xdf\xa3":
+                raise ValueError("invalid WebM")
             result = None
         tmp.replace(path)
         return result
@@ -304,10 +321,43 @@ def validate_remote(path, ext):
     return streams[0]["width"], streams[0]["height"]
 
 
+def _preview_from_zip(zpath, clip):
+    """Make a preview JPEG from a ugoira zip's first frame.
+
+    UGOIRA-SIZE: used when the zip came from Pixiv and has no md5, so the CDN
+    sample cannot be fetched.
+    """
+    try:
+        import zipfile
+        with zipfile.ZipFile(zpath) as z:
+            names = sorted(n for n in z.namelist()
+                           if n.lower().endswith((".jpg", ".jpeg", ".png")))
+            if not names:
+                return
+            first = z.read(names[0])
+        tmp = zpath.with_suffix(".frame.img")
+        tmp.write_bytes(first)
+        preview = zpath.with_name(zpath.name.split(".")[0] + ".preview.jpg")
+        subprocess.run([FFMPEG, "-nostdin", "-y", "-v", "error", "-i", str(tmp),
+                        "-frames:v", "1", "-vf",
+                        "scale=720:720:force_original_aspect_ratio=decrease",
+                        "-q:v", "3", str(preview)],
+                       timeout=35, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        tmp.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
 def make_preview(path, digest, ref):
     if path.suffix == ".zip":
         clip = path.with_suffix(".play.webm")
         if not clip.exists():
+            # UGOIRA-SIZE: a Pixiv-sourced zip has no digest, so the CDN sample
+            # path cannot be built. Build the preview straight from the zip's
+            # frames instead of failing on the missing md5.
+            if not digest:
+                return _preview_from_zip(path, clip)
             url = f"https://cdn.donmai.us/sample/{digest[:2]}/{digest[2:4]}/sample-{digest}.webm"
             download(url, ref, clip)
         path = clip
@@ -329,8 +379,8 @@ def save(uid, entry):
     url, digest, ext, size, ref = source(uid, entry)
     dest = ROOT / uid[-2:] / f"{uid}.{ext}"
     dest.parent.mkdir(exist_ok=True)
-    sha = checksum(dest, digest, size)
-    if not sha and not uid.startswith("r34"):
+    sha = checksum(dest, digest, size) if digest else None
+    if not sha and digest and not uid.startswith("r34"):
         # Link the verified file on the same filesystem. Cache eviction can
         # remove the old name without removing the archived bytes.
         for base in (DB.parent, DB.parent.with_name("danbo-branchtest")):

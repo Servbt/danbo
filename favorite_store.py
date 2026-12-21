@@ -323,6 +323,43 @@ def validate_remote(path, ext):
     return streams[0]["width"], streams[0]["height"]
 
 
+def _playclip_from_zip(zpath):
+    """Encode a saved ugoira zip into a playable .play.webm.
+
+    UGOIRA-SAVED-CLIP: a saved zip has no CDN sample to fetch, so without this
+    the favourite has a thumbnail but no playable video at all.
+    """
+    clip = zpath.with_suffix(".play.webm")
+    if clip.exists():
+        return clip
+    try:
+        import zipfile
+        with zipfile.ZipFile(zpath) as z:
+            names = sorted(n for n in z.namelist()
+                           if n.lower().endswith((".jpg", ".jpeg", ".png")))
+            if not names:
+                return None
+            work = zpath.with_suffix(".frames")
+            work.mkdir(exist_ok=True)
+            for i, n in enumerate(names):
+                (work / f"{i:05d}{os.path.splitext(n)[1].lower()}").write_bytes(z.read(n))
+        ext = os.path.splitext(names[0])[1].lower()
+        tmp = clip.with_suffix(".tmp.webm")
+        subprocess.run([FFMPEG, "-nostdin", "-y", "-v", "error",
+                        "-framerate", "12", "-i", str(work / f"%05d{ext}"),
+                        "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "34",
+                        "-pix_fmt", "yuv420p", "-an", str(tmp)],
+                       timeout=300, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        tmp.replace(clip)
+        for f in work.iterdir():
+            f.unlink(missing_ok=True)
+        work.rmdir()
+        return clip
+    except Exception:
+        return None
+
+
 def _preview_from_zip(zpath, clip):
     """Make a preview JPEG from a ugoira zip's first frame.
 
@@ -359,10 +396,17 @@ def make_preview(path, digest, ref):
             # path cannot be built. Build the preview straight from the zip's
             # frames instead of failing on the missing md5.
             if not digest:
-                return _preview_from_zip(path, clip)
-            url = f"https://cdn.donmai.us/sample/{digest[:2]}/{digest[2:4]}/sample-{digest}.webm"
-            download(url, ref, clip)
-        path = clip
+                # UGOIRA-SAVED-CLIP: build the playable clip from the zip itself,
+                # then fall through so the preview JPEG is made from it.
+                made = _playclip_from_zip(path)
+                if made:
+                    path = made
+                else:
+                    return _preview_from_zip(path, clip)
+            else:
+                url = f"https://cdn.donmai.us/sample/{digest[:2]}/{digest[2:4]}/sample-{digest}.webm"
+                download(url, ref, clip)
+                path = clip
     preview = path.with_name(path.name.split(".")[0]+".preview.jpg")
     if not preview.exists():
         tmp = preview.with_suffix(".tmp.jpg")

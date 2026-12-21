@@ -296,8 +296,15 @@ def post_payload(con, r, favs, big=False, follows=None, light=False):
     marked = S.is_md5_restored(con, r[0])
     restored = recovery.badge(con, r[0], md5, r[3], r[4], r[5], r[6], marked, r[0] in favs)
     if saved:
+        # UGOIRA-SAVED-SAMPLE: a saved zip only has a playable clip if a
+        # .play.webm was actually produced. Claiming "saved.webm" regardless made
+        # the player request a file that does not exist and report the video as
+        # unavailable.
+        sample = "saved"
+        if r[3] == "zip":
+            sample = "saved.webm" if FS.local(str(r[0]), "sample") else "saved"
         ur = {"original": "saved", "thumb720": "saved", "thumb360": "saved",
-              "sample": "saved.webm" if r[3] == "zip" else "saved"}
+              "sample": sample}
     tags = [] if light else (r[11] or "").split()
     cats = tag_cats(con, tags)
     fset = follows if follows is not None else set()

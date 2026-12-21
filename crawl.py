@@ -95,6 +95,9 @@ def fetch_range(lo, hi):
 # Source URLs are user-provided data. Only consider known direct media hosts.
 _MEDIA_HOSTS = {"i.pximg.net": "https://www.pixiv.net/",
                 "pbs.twimg.com": "https://x.com/",
+                # X-SOURCE-RECOVERY: videos are served from video.twimg.com, not
+                # pbs.twimg.com, so video posts need their own allowed host.
+                "video.twimg.com": "https://x.com/",
                 "cdn.donmai.us": "https://danbooru.donmai.us/"}
 _MEDIA_TYPES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif",
                 "webp": "image/webp", "webm": "video/webm", "mp4": "video/mp4",
@@ -176,14 +179,15 @@ def _x_media_url(source, ext):
     if not payload or payload.get("code") != 200:
         return None
     media = (payload.get("tweet") or {}).get("media") or {}
-    # X-SOURCE-RECOVERY: photos live under "photos", videos under "videos", and
-    # "all" mixes both. Only pbs.twimg.com images are recoverable here -- video
-    # files are served from video.twimg.com, which is not an allowed media host.
+    # X-SOURCE-RECOVERY: photos live under pbs.twimg.com, videos under
+    # video.twimg.com. "all" mixes both, so match on the extension the archive
+    # recorded rather than assuming an image.
     for item in media.get("all") or []:
         url = (item.get("url") or "").strip()
-        if not url.startswith("https://pbs.twimg.com/"):
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme != "https" or parts.netloc not in ("pbs.twimg.com", "video.twimg.com"):
             continue
-        if _format(os.path.splitext(urllib.parse.urlsplit(url).path)[1][1:]) == ext:
+        if _format(os.path.splitext(parts.path)[1][1:]) == ext:
             return url
     return None
 

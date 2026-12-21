@@ -2474,6 +2474,11 @@ function elsewhereLinks(tags,cats){
   // R34VIDEO-XSITE: rule34video is video-only and has no tag API, so this is a
   // plain outbound search on their own site — same as Pawchive.
   btns.push(`<a class="xsite" data-site="rule34video" data-tag="${esc(first)}" href="#" role="button">Rule34Video</a>`);
+  // HENTAI-XSITE: imhentai takes ?key= on /search/; nhentai takes ?q= on
+  // /search. Both are plain outbound searches, same as Rule34Video — no API,
+  // no in-app results, just the artist name handed to their own search.
+  btns.push(`<a class="xsite" data-site="imhentai" data-tag="${esc(first)}" href="#" role="button">IMHentai</a>`);
+  btns.push(`<a class="xsite" data-site="nhentai" data-tag="${esc(first)}" href="#" role="button">nHentai</a>`);
   return `<div class="xrow"><span class="xname">${esc(first)}</span>${btns.join('')}</div>`;
  }).join('');
  return `<div class="xsec"><div class="xhdr">Find this artist elsewhere</div>${rows}</div>`;
@@ -2525,6 +2530,14 @@ function wireElsewhere(){
    }else if(site==='kemono'){
     // KEMONO-REDIRECT: /artists is the creator search, not /posts.
     openExternal('https://kemono.cr/artists?q='+encodeURIComponent(tag));
+   }else if(site==='imhentai'){
+    // IMHENTAI-XSITE: their search is /search/?key=<query>. Verified 200 with
+    // the artist name; the page title echoes "Searching: <query>".
+    openExternal('https://imhentai.xxx/search/?key='+encodeURIComponent(tag));
+   }else if(site==='nhentai'){
+    // NHENTAI-XSITE: /search/?q=<query>. Spaces become + which their search
+    // accepts; no tag slug is needed for a free-text artist lookup.
+    openExternal('https://nhentai.net/search/?q='+encodeURIComponent(tag));
    }else{
     // PIXIV-ANCHOR: /en/search?word= returns 404 — that endpoint is gone. The
     // working form is the tag artworks path, which 200s and redirects to the

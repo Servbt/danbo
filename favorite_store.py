@@ -19,6 +19,33 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# X-SOURCE-RECOVERY: reuse the resolver from crawl so a favourite whose file is
+# withheld by Danbooru's CDN can still be saved from the tweet itself.
+try:
+    from crawl import _X_STATUS, _x_media_url, _download_source_bytes, valid_media_bytes
+except Exception:  # pragma: no cover - crawl is always present in practice
+    _X_STATUS = re.compile(r"(?!)")
+    def _x_media_url(source, ext):
+        return None
+    def _download_source_bytes(url, size, ext):
+        return None
+    def valid_media_bytes(data, ext, size):
+        return False
+
+
+def _x_md5(source, ext, size):
+    """Hash the tweet's own media, for a post Danbooru has no md5 for."""
+    try:
+        media = _x_media_url(source, ext)
+        if not media:
+            return None
+        data = _download_source_bytes(media, size, ext)
+        if data and valid_media_bytes(data, ext, size):
+            return hashlib.md5(data).hexdigest()
+    except Exception:
+        return None
+    return None
+
 DB = Path(os.getenv("DANBO_DB", Path(__file__).with_name("danbooru.db"))).resolve()
 ROOT = DB.parent / "favorite-media"
 INDEX = ROOT / "archive.db"
@@ -116,8 +143,8 @@ def local(uid, kind):
 
 def favorites():
     with closing(readonly(DB)) as c:
-        rows = {str(pid): (ts, md5, ext, size, None) for pid,ts,md5,ext,size in c.execute(
-            "SELECT f.post_id,f.created_at,p.md5,p.ext,p.size FROM favorites f "
+        rows = {str(pid): (ts, md5, ext, size, None, src) for pid,ts,md5,ext,size,src in c.execute(
+            "SELECT f.post_id,f.created_at,p.md5,p.ext,p.size,p.source FROM favorites f "
             "LEFT JOIN posts p ON p.id=f.post_id")}
         for uid, ts, raw in c.execute(
                 "SELECT uid,created_at,payload FROM remote_favorites WHERE uid LIKE 'r34%'"):
@@ -159,7 +186,8 @@ def get(url, referer):
 
 
 def source(uid, entry):
-    _, digest, ext, size, url = entry
+    _, digest, ext, size, url = entry[:5]
+    src_url = (entry[5] if len(entry) > 5 else "") or ""
     if uid.startswith("r34"):
         match = REMOTE.fullmatch(url or "") if isinstance(url, str) else None
         if not match or match[2] not in TYPES:
@@ -167,13 +195,26 @@ def source(uid, entry):
         return url, match[1], match[2], None, "https://rule34.xxx/"
     ref = "https://danbooru.donmai.us/"
     if not digest:
-        with get(ref + "posts/" + uid + ".json?only=id,md5,file_ext,file_size", ref) as r:
-            data = json.load(r)
-        if str(data.get("id")) != uid:
-            raise Unavailable("no source record")
-        digest, ext, size = data.get("md5"), data.get("file_ext"), data.get("file_size")
+        # X-SOURCE-RECOVERY: a banned post has no md5 on Danbooru either, so the
+        # API cannot supply one. Resolve it from the tweet instead, which is the
+        # only way such a favourite can ever be saved.
+        if _X_STATUS.match(str(src_url)):
+            digest = _x_md5(src_url, ext, size)
+        if not digest:
+            with get(ref + "posts/" + uid + ".json?only=id,md5,file_ext,file_size", ref) as r:
+                data = json.load(r)
+            if str(data.get("id")) != uid:
+                raise Unavailable("no source record")
+            digest, ext, size = data.get("md5"), data.get("file_ext"), data.get("file_size")
     if not re.fullmatch("[0-9a-f]{32}", digest or "") or ext not in TYPES:
         raise Unavailable("no original metadata")
+    # X-SOURCE-RECOVERY: a banned post's file is withheld by the CDN, so the
+    # cdn.donmai.us URL 403s. When the post records an x.com source, hand back
+    # the tweet's own media URL instead so the favourite can still be saved.
+    if _X_STATUS.match(str(src_url)):
+        media = _x_media_url(src_url, ext)
+        if media:
+            return media, digest, ext, size, "https://x.com/"
     url = f"https://cdn.donmai.us/original/{digest[:2]}/{digest[2:4]}/{digest}.{ext}"
     return url, digest, ext, size, ref
 
@@ -333,7 +374,26 @@ def refresh(c):
     for uid, (state,name,size,retry) in records.items():
         if uid in items and state == "saved" and not available(name, size):
             c.execute("UPDATE archive SET state='queued',retry=0 WHERE uid=?", (uid,))
+        # UNFAVORITE-PURGE: an unfavourited post's saved file is removed, so the
+        # favourites archive only ever holds what is actually favourited. This
+        # is what makes the archive a cache rather than a second collection.
+        elif uid not in items and state == "saved" and name:
+            purge(c, uid, name)
     return items
+
+
+def purge(c, uid, name):
+    """Delete a saved file for a post that is no longer favourited."""
+    try:
+        path = ROOT / name
+        if path.is_relative_to(ROOT) and path.is_file():
+            path.unlink(missing_ok=True)
+        for side in (path.with_suffix(".preview.jpg"), path.with_suffix(".play.webm")):
+            if side.is_file():
+                side.unlink(missing_ok=True)
+    except OSError:
+        pass
+    c.execute("DELETE FROM archive WHERE uid=?", (uid,))
 
 
 def finish(c, uid, job):

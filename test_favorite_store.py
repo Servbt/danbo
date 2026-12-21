@@ -118,14 +118,19 @@ class FavoritesTest(unittest.TestCase):
         fs.refresh(self.c)
         self.assertEqual(fs.statuses(["1"])["1"],"queued")
 
-    def test_unfavorite_retains_file_and_removes_pending(self):
+    def test_unfavorite_purges_file(self):
+        # UNFAVORITE-PURGE: an unfavourited post's file is deleted, so the
+        # favourites archive only holds what is currently favourited.
         self.archive("1")
+        saved = fs.local("1","original")[0]
+        self.assertTrue(saved.is_file())
         with closing(sqlite3.connect(self.db)) as c:
             c.execute("DELETE FROM favorites")
             c.execute("DELETE FROM remote_favorites")
             c.commit()
         self.assertFalse(fs.refresh(self.c))
-        self.assertTrue(fs.local("1","original"))
+        self.assertFalse(saved.exists())
+        self.assertIsNone(fs.local("1","original"))
 
     def test_no_untrusted_fetch(self):
         for url in ("http://localhost/private",self.url.replace(".xxx/",".xxx.example/"),

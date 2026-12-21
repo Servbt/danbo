@@ -1749,6 +1749,13 @@ function navState(extra) {
     q: q.value || '',
     sort: sortEl.value,
     view: viewMode,
+    /* NAV-FILTERS: every filter is part of the visible state, so Back restores
+       the exact view the user left rather than just the query and sort. */
+    rating: ratingEl.value,
+    age: ageEl.value,
+    anim: animFilter,
+    noai: noAI,
+    gone: hideGone,
     open: view.classList.contains('open') ? (posts[curIdx] && posts[curIdx].id) : null,
     ctx: activeCtx || '_main',
   };
@@ -1799,10 +1806,23 @@ async function navRestore(st) {
     }
     // restore the query text and re-run only if it actually differs
     const wantQ = st.q || '';
-    const changed = wantQ !== (q.value || '') || st.sort !== sortEl.value;
+    /* NAV-FILTERS: compare every captured filter, not just query and sort, so a
+       Back that only changes a filter still re-runs the search. */
+    const filtersDiffer =
+      (st.rating ?? '') !== ratingEl.value ||
+      (st.age ?? '') !== ageEl.value ||
+      (st.anim ?? '') !== animFilter ||
+      (st.noai ?? false) !== noAI ||
+      (st.gone ?? false) !== hideGone;
+    const changed = wantQ !== (q.value || '') || st.sort !== sortEl.value || filtersDiffer;
     if (changed) {
       q.value = wantQ;
       sortEl.value = st.sort;
+      if (st.rating !== undefined) ratingEl.value = st.rating;
+      if (st.age !== undefined) ageEl.value = st.age;
+      if (st.anim !== undefined) { animFilter = st.anim; syncAnimButtons(); }
+      if (st.noai !== undefined) { noAI = st.noai; syncNoAI(); }
+      if (st.gone !== undefined) { hideGone = st.gone; setHideGone(st.gone); }
       await run(true, true);   // noPush: restoring must not add an entry
     }
     // re-open the post if this entry had one.
@@ -2427,9 +2447,21 @@ vtags.querySelectorAll('.tag').forEach(b=>{
    // Tapping a tag should simply add it to the search bar and search.
    // Previously this replaced the entire query, walked through closeView()'s
    // history handling, and re-rendered via showTab first.
+   /* TAG-RESET-FILTERS: a tag click starts a fresh browse, so it drops the
+      filters carried over from the previous search and sorts by newest id.
+      The entry is pushed BEFORE the reset so Back restores the previous
+      filters rather than the reset ones. */
+   navPush();
    setQueryToTag(b.dataset.t);
    closeView('noHistory');     // leave history alone; we are navigating forward
    showTab('search', true);    // no extra push beyond the search below
+   sortEl.value='id';
+   ratingEl.value='';
+   ageEl.value='';
+   noAI=false; syncNoAI();
+   animFilter=''; syncAnimButtons();
+   hideGone=false; setHideGone(false);
+   saveFilters();
    run(true);
   });
   b.addEventListener('contextmenu',ev=>{ev.preventDefault();toggleFollow(b.dataset.c,b.dataset.t,b)});

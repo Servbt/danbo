@@ -1021,7 +1021,13 @@ function previewUrl(p){
   const compact=p.w>0 && p.h>0 && p.w*p.h<=1280*1280;
   if(p.sample!==p.original || compact)return imgUrl(p.sample,p.id,'sample');
  }
- return p.thumb?imgUrl(p.thumb,p.id,'thumb'):'';
+ if(p.thumb)return imgUrl(p.thumb,p.id,'thumb');
+ /* UGOIRA-NO-URL: a post with no md5 has no CDN URLs at all, but the server can
+    still generate a thumbnail from its source zip. Ask anyway with an empty u=
+    rather than giving up here -- the strip already does this, which is why the
+    same post shows a thumbnail in the carousel but not in the grid. */
+ if(p.id&&(p.ext==='zip'||p.ext==='webm'||p.ext==='mp4'))return imgUrl('',p.id,'thumb');
+ return '';
 }
 
 function loadPreview(img,p){

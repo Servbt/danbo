@@ -194,6 +194,16 @@ def source(uid, entry):
             raise Unavailable("no original URL")
         return url, match[1], match[2], None, "https://rule34.xxx/"
     ref = "https://danbooru.donmai.us/"
+    # UGOIRA-SOURCE-RECOVERY: a ugoira zip is often absent from the CDN while the
+    # original i.pximg.net zip still exists. This must run BEFORE the digest
+    # check: a banned ugoira has no md5 at all, so the check rejected it and the
+    # post could never be saved even though its source was downloadable.
+    if ext == "zip" and "pximg.net" in str(src_url) and urllib.parse.urlsplit(str(src_url)).path.endswith(".zip"):
+        # UGOIRA-SIZE: Danbooru re-compresses the zip it stores, so the Pixiv
+        # original is a different file and neither its size nor its md5 can
+        # match. Both are dropped for this source; the zip is validated by its
+        # container instead.
+        return str(src_url), None, ext, None, "https://www.pixiv.net/"
     if not digest:
         # X-SOURCE-RECOVERY: a banned post has no md5 on Danbooru either, so the
         # API cannot supply one. Resolve it from the tweet instead, which is the
@@ -215,15 +225,7 @@ def source(uid, entry):
         media = _x_media_url(src_url, ext)
         if media:
             return media, digest, ext, size, "https://x.com/"
-    # UGOIRA-SOURCE-RECOVERY: a ugoira zip is often absent from the CDN while the
-    # original i.pximg.net zip still exists. Prefer that source over a URL that
-    # is known to 404, so the favourite can be saved.
-    if ext == "zip" and "pximg.net" in str(src_url) and urllib.parse.urlsplit(str(src_url)).path.endswith(".zip"):
-        # UGOIRA-SIZE: Danbooru re-compresses the zip it stores, so the Pixiv
-        # original is a different file (14.2 MB vs the recorded 10.0 MB) and
-        # neither its size nor its md5 can match. Both are dropped for this
-        # source; the zip is validated by its container instead.
-        return str(src_url), None, ext, None, "https://www.pixiv.net/"
+    # UGOIRA-SOURCE-RECOVERY handled above, before the digest check.
     url = f"https://cdn.donmai.us/original/{digest[:2]}/{digest[2:4]}/{digest}.{ext}"
     return url, digest, ext, size, ref
 

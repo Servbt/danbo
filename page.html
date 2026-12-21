@@ -2479,6 +2479,10 @@ function elsewhereLinks(tags,cats){
   // no in-app results, just the artist name handed to their own search.
   btns.push(`<a class="xsite" data-site="imhentai" data-tag="${esc(first)}" href="#" role="button">IMHentai</a>`);
   btns.push(`<a class="xsite" data-site="nhentai" data-tag="${esc(first)}" href="#" role="button">nHentai</a>`);
+  // IWARA-XSITE: iwara.tv's search param is `query`, NOT `q` — `?q=` loads the
+  // page with an empty search box and no results. type=videos is the useful
+  // tab; the users tab renders nothing for any term.
+  btns.push(`<a class="xsite" data-site="iwara" data-tag="${esc(first)}" href="#" role="button">Iwara</a>`);
   return `<div class="xrow"><span class="xname">${esc(first)}</span>${btns.join('')}</div>`;
  }).join('');
  return `<div class="xsec"><div class="xhdr">Find this artist elsewhere</div>${rows}</div>`;
@@ -2538,6 +2542,11 @@ function wireElsewhere(){
     // NHENTAI-XSITE: /search/?q=<query>. Spaces become + which their search
     // accepts; no tag slug is needed for a free-text artist lookup.
     openExternal('https://nhentai.net/search/?q='+encodeURIComponent(tag));
+   }else if(site==='iwara'){
+    // IWARA-XSITE: the param is `query`, not `q`. With ?q= the page loads with
+    // an empty search box and zero results, so the name never reaches the
+    // search. type=videos is the tab that actually returns results.
+    openExternal('https://www.iwara.tv/search?type=videos&query='+encodeURIComponent(tag));
    }else{
     // PIXIV-ANCHOR: /en/search?word= returns 404 — that endpoint is gone. The
     // working form is the tag artworks path, which 200s and redirects to the

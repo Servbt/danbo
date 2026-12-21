@@ -1537,9 +1537,15 @@ class H(BaseHTTPRequestHandler):
                 ext = os.path.splitext(names[0])[1].lower()
                 cmd = [FFMPEG, "-y", "-loglevel", "error",
                        "-framerate", "12", "-i", os.path.join(seq, f"%05d{ext}"),
-                       "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                       # UGOIRA-FULLRANGE: JPEG frames are full-range, so ffmpeg
+                       # emits yuvj420p and many players (Windows, some mobile)
+                       # show a black frame. Force tv-range yuv420p instead.
+                       "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
                        "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.1",
-                       "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an",
+                       "-pix_fmt", "yuv420p", "-color_range", "tv",
+                       "-colorspace", "bt709", "-color_primaries", "bt709",
+                       "-color_trc", "bt709",
+                       "-movflags", "+faststart", "-an",
                        "-f", "mp4", tmp]
                 subprocess.run(cmd, check=True, timeout=300,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1577,9 +1583,12 @@ class H(BaseHTTPRequestHandler):
                 cmd = [FFMPEG, "-y", "-loglevel", "error", "-i", src_path,
                        # UGOIRA-EVEN-DIMS: H.264 requires even dimensions and some
                        # ugoira are 700x525, which fails to encode at all.
-                       "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                       # UGOIRA-FULLRANGE: force tv-range yuv420p so players that
+                       # reject yuvj420p do not show a black frame.
+                       "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
                        "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.1",
-                       "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an",
+                       "-pix_fmt", "yuv420p", "-color_range", "tv",
+                       "-movflags", "+faststart", "-an",
                        "-f", "mp4", tmp]
                 subprocess.run(cmd, check=True, timeout=180,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

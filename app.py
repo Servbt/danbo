@@ -1369,6 +1369,13 @@ class H(BaseHTTPRequestHandler):
                 path = MC.best_for(post_id) if MC.is_preserved(post_id) else None
             if path:
                 return self._serve_local(post_id, kind, rng)
+            # UGOIRA-THUMB-FALLBACK: a ugoira whose CDN previews are gone has no
+            # grid image at all. The source zip's first frame is a perfectly good
+            # thumbnail, so build one rather than showing an empty card.
+            if kind in ("thumb", "thumb720"):
+                made = self._ugoira_thumb(post_id, kind, rng)
+                if made is not None:
+                    return made
             # not cached yet: fetch in the background, serve from CDN this time
             MC.cache_async(post_id, kind, url)
         return self._proxy(url, rng, post_id, kind)
@@ -1414,6 +1421,67 @@ class H(BaseHTTPRequestHandler):
         return self._send(200, data, ctype,
                           {"Accept-Ranges": "bytes", "X-Danbo-Cache": "hit"},
                           cache="public, max-age=86400")
+
+    def _ugoira_thumb(self, post_id, kind, rng=None):
+        """Make a grid thumbnail from a ugoira's source zip first frame.
+
+        UGOIRA-THUMB-FALLBACK: when Danbooru has no preview for the post, the
+        card would otherwise be blank. The first frame of the source animation is
+        the natural thumbnail, so extract and cache it.
+        """
+        try:
+            pid = int(post_id)
+        except (TypeError, ValueError):
+            return None
+        try:
+            with closing(sqlite3.connect(DB, timeout=20)) as con:
+                row = con.execute("SELECT source, ext FROM posts WHERE id=?",
+                                  (pid,)).fetchone()
+            if not row or row[1] != "zip":
+                return None
+            source = (row[0] or "").strip()
+            if "pximg.net" not in source or not urllib.parse.urlsplit(source).path.endswith(".zip"):
+                return None
+            key = "ugoira-thumb-" + hashlib.sha256(source.encode()).hexdigest()[:32]
+            cached = MC.local_path(key, "ugoira")
+            if cached:
+                return self._serve_file(cached, rng, "image/jpeg")
+            with tempfile.TemporaryDirectory() as work:
+                zpath = os.path.join(work, "ugoira.zip")
+                req = urllib.request.Request(
+                    source, headers={"User-Agent": UA,
+                                     "Referer": "https://www.pixiv.net/"})
+                with urllib.request.urlopen(req, timeout=180) as r, open(zpath, "wb") as f:
+                    shutil.copyfileobj(r, f)
+                with zipfile.ZipFile(zpath) as z:
+                    names = sorted(n for n in z.namelist()
+                                   if n.lower().endswith((".jpg", ".jpeg", ".png")))
+                    if not names:
+                        return None
+                    first = z.read(names[0])
+                raw = os.path.join(work, "first.img")
+                with open(raw, "wb") as f:
+                    f.write(first)
+                out = os.path.join(work, "thumb.jpg")
+                width = "720" if kind == "thumb720" else "360"
+                subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-i", raw,
+                                "-vf", f"scale={width}:-2", "-frames:v", "1",
+                                "-q:v", "4", "-f", "image2", out],
+                               check=True, timeout=60,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                with open(out, "rb") as f:
+                    data = f.read()
+                if data:
+                    try:
+                        MC.store(key, "ugoira", key[13:], "jpg", data, "image/jpeg")
+                    except (OSError, sqlite3.Error):
+                        pass
+                    return self._send(200, data, "image/jpeg",
+                                      {"X-Danbo-Cache": "generated"},
+                                      cache="public, max-age=86400")
+        except Exception as e:
+            print(f"ugoira thumb fallback failed for {post_id}: {e}", flush=True)
+            return None
 
     def _ugoira_from_source(self, post_id, rng=None):
         """Build a playable mp4 from a ugoira's Pixiv source zip.

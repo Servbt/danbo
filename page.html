@@ -1841,10 +1841,20 @@ async function navRestore(st) {
         const current=posts[curIdx];
         if(!isRemotePost(current))await hydratePost(current);
         if(viewerPost===current&&view.classList.contains('open'))renderView();
+      } else {
+        /* NAV-ORPHAN-VIEW: the entry names a post that is not in the restored
+           list, so the viewer would stay open with nothing in it -- a
+           full-screen overlay that swallows every tap. Close it instead. */
+        if (view.classList.contains('open')) closeView('noHistory');
       }
     }
   } finally {
     restoring = false;
+    /* NAV-UNSTICK: if the overlay is open but nothing is rendered in it, the
+       page is unclickable. Never leave the viewer in that state. */
+    if (view.classList.contains('open') && !viewerPost) {
+      closeView('noHistory');
+    }
   }
 }
 
@@ -2450,10 +2460,14 @@ vtags.querySelectorAll('.tag').forEach(b=>{
    /* TAG-RESET-FILTERS: a tag click starts a fresh browse, so it drops the
       filters carried over from the previous search and sorts by newest id.
       The entry is pushed BEFORE the reset so Back restores the previous
-      filters rather than the reset ones. */
+      filters rather than the reset ones.
+      TAG-ENTRY-CLOSED: the pushed entry records open:null, so Back lands on the
+      grid with the old filters. Without this the entry inherited the open
+      post and Back re-opened the viewer over the whole page, which made every
+      tap land on the invisible overlay. */
+   closeView('noHistory');
    navPush();
    setQueryToTag(b.dataset.t);
-   closeView('noHistory');     // leave history alone; we are navigating forward
    showTab('search', true);    // no extra push beyond the search below
    sortEl.value='id';
    ratingEl.value='';

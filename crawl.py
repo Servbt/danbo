@@ -8,7 +8,7 @@ Design carried over from the earlier build's failures:
   * coverage recorded per band so holes are detectable, not silent
   * setsid-detached children in the launcher (see start.sh), never bare nohup
 """
-import json, os, sqlite3, sys, time, threading, urllib.parse, urllib.request, urllib.error, random, hashlib
+import json, os, re, sqlite3, sys, time, threading, urllib.parse, urllib.request, urllib.error, random, hashlib
 import storageguard as SG
 
 API = "https://danbooru.donmai.us/posts.json"
@@ -136,6 +136,58 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+_X_STATUS = re.compile(r"^https?://(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter)\.com/"
+                       r"(?P<user>[A-Za-z0-9_]{1,15})/status/(?P<id>\d+)")
+
+
+def _x_media_url(source, ext):
+    """Resolve an x.com/twitter.com status to its original image URL.
+
+    X serves a JS shell to anything without a session, so the status page has no
+    usable metadata and pbs.twimg.com URLs cannot be guessed (the filename is a
+    per-upload id). fxtwitter is a public read-only mirror that returns the
+    tweet's media list, which is what makes this recoverable at all.
+
+    Only the LOOKUP is third-party; the bytes still come from X's own CDN, so a
+    recovered file is the genuine original.
+    """
+    m = _X_STATUS.match((source or "").strip())
+    if not m:
+        return None
+    api = "https://api.fxtwitter.com/%s/status/%s" % (m.group("user"), m.group("id"))
+    req = urllib.request.Request(api, headers={"User-Agent": UA,
+                                               "Accept": "application/json"})
+    # FXTWITTER-FLAKY: the same id returns 404 and then 200 on the next attempt,
+    # so a single 404 is not evidence the tweet is gone. Retry before believing
+    # it; only a run of failures means the tweet is actually unavailable.
+    payload = None
+    for attempt in range(3):
+        try:
+            with urllib.request.build_opener().open(req, timeout=20) as r:
+                if r.status == 200:
+                    payload = json.loads(r.read(1 << 20).decode("utf-8", "replace"))
+                    if payload.get("code") == 200:
+                        break
+        except Exception:
+            pass
+        payload = None
+        if attempt < 2:
+            time.sleep(1.5)
+    if not payload or payload.get("code") != 200:
+        return None
+    media = (payload.get("tweet") or {}).get("media") or {}
+    # X-SOURCE-RECOVERY: photos live under "photos", videos under "videos", and
+    # "all" mixes both. Only pbs.twimg.com images are recoverable here -- video
+    # files are served from video.twimg.com, which is not an allowed media host.
+    for item in media.get("all") or []:
+        url = (item.get("url") or "").strip()
+        if not url.startswith("https://pbs.twimg.com/"):
+            continue
+        if _format(os.path.splitext(urllib.parse.urlsplit(url).path)[1][1:]) == ext:
+            return url
+    return None
+
+
 def _download_source_bytes(url, size, ext):
     parts = urllib.parse.urlsplit(url)
     if (parts.scheme != "https" or parts.netloc not in _MEDIA_HOSTS
@@ -161,6 +213,13 @@ def recover_source_md5(post):
         ext = _format(post.get("file_ext"))
         if ext not in _MEDIA_TYPES or type(size) is not int or not 0 < size <= _MAX_SOURCE:
             return None
+        # X-SOURCE-RECOVERY: an x.com status is not a media URL, so resolve it to
+        # the tweet's original image first. Danbooru stores X originals verbatim,
+        # so the recorded size still validates the download exactly.
+        if _X_STATUS.match(url):
+            url = _x_media_url(url, ext) or ""
+            if not url:
+                return None
         data = _download_source_bytes(url, size, ext)
         if valid_media_bytes(data, ext, size):
             return hashlib.md5(data).hexdigest()

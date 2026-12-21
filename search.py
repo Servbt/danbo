@@ -536,13 +536,20 @@ def urls(md5, ext, w, h):
 # Remember failed source checks so rendering a page does not repeat them.
 _MD5_RETRY = {}          # post_id -> monotonic time of last failed attempt
 _MD5_RETRY_TTL = 6 * 3600
+# X-SOURCE-RECOVERY: fxtwitter rate-limits bursts, and a throttled lookup looks
+# exactly like a dead tweet. A 6h lockout would strand posts that would succeed
+# moments later, so an X failure is retried after a short cooldown instead.
+_X_RETRY_TTL = 10 * 60
 
 
 def recover_md5_lazy(con, post_id, source, now=None):
     """Resolve a candidate only for the current post, without overwriting a known hash."""
     now = now if now is not None else time.monotonic()
+    src = source or ""
+    is_x = ("twitter.com/" in src) or ("x.com/" in src)
+    ttl = _X_RETRY_TTL if is_x else _MD5_RETRY_TTL
     last = _MD5_RETRY.get(post_id)
-    if last is not None and now - last < _MD5_RETRY_TTL:
+    if last is not None and now - last < ttl:
         return None
     try:
         import crawl

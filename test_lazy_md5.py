@@ -37,8 +37,8 @@ class LazyMd5Tests(unittest.TestCase):
     def _fake_recover(self, value):
         def f(post):
             self.calls.append(post.get("id"))
-            return value
-        mock = patch.object(crawl, "recover_source_md5", side_effect=f)
+            return (value, b"fixture") if value else None
+        mock = patch.object(crawl, "recover_source_media", side_effect=f)
         mock.start()
         self.addCleanup(mock.stop)
 
@@ -80,7 +80,7 @@ class LazyMd5Tests(unittest.TestCase):
 
     def test_never_raises_on_exception(self):
         self._post(5)
-        with patch.object(crawl, "recover_source_md5", side_effect=RuntimeError("network down")):
+        with patch.object(crawl, "recover_source_media", side_effect=RuntimeError("network down")):
             self.assertIsNone(search.recover_md5_lazy(self.con, 5, "https://i.pximg.net/x.jpg"))
 
     def test_real_recovery_rejects_html_and_preserves_blank_hash(self):
@@ -97,8 +97,8 @@ class LazyMd5Tests(unittest.TestCase):
         self._post(12)
         def changed(post):
             self.con.execute("UPDATE posts SET md5='authoritative' WHERE id=12")
-            return "b" * 32
-        with patch.object(crawl, "recover_source_md5", side_effect=changed):
+            return "b" * 32, b"fixture"
+        with patch.object(crawl, "recover_source_media", side_effect=changed):
             self.assertIsNone(search.recover_md5_lazy(self.con, 12, "https://i.pximg.net/x.jpg"))
         self.assertFalse(search.is_md5_restored(self.con, 12))
         self.assertEqual(self.con.execute("SELECT md5 FROM posts WHERE id=12").fetchone()[0], "authoritative")

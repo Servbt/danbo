@@ -10,6 +10,7 @@ Design carried over from the earlier build's failures:
 """
 import json, os, re, sqlite3, sys, time, threading, urllib.parse, urllib.request, urllib.error, random, hashlib
 import storageguard as SG
+from collections import OrderedDict
 
 API = "https://danbooru.donmai.us/posts.json"
 FIELDS = ("id,created_at,md5,file_ext,file_size,image_width,image_height,rating,"
@@ -103,6 +104,7 @@ _MEDIA_TYPES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif",
                 "webp": "image/webp", "webm": "video/webm", "mp4": "video/mp4",
                 "zip": "application/zip"}
 _MAX_SOURCE = 64 * 1024 * 1024
+_MEDIA_PREFIXES = tuple("https://" + host + "/" for host in _MEDIA_HOSTS)
 
 
 def _format(ext):
@@ -140,65 +142,96 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _X_STATUS = re.compile(r"^https?://(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter)\.com/"
-                       r"(?P<user>[A-Za-z0-9_]{1,15})/status/(?P<id>\d+)")
+                       r"(?P<user>[A-Za-z0-9_]{1,15}|i/web)/status/(?P<id>\d+)"
+                       r"(?:/(?:photo|video)/(?P<index>[1-4]))?(?=[/?#]|$)", re.I)
+_x_cache = OrderedDict()
+_x_lock = threading.Lock()
 
 
-def _x_media_url(source, ext):
-    """Resolve an x.com/twitter.com status to its original image URL.
+def supported_source(source):
+    return source.startswith(_MEDIA_PREFIXES) or bool(_X_STATUS.match(source))
 
-    X serves a JS shell to anything without a session, so the status page has no
-    usable metadata and pbs.twimg.com URLs cannot be guessed (the filename is a
-    per-upload id). fxtwitter is a public read-only mirror that returns the
-    tweet's media list, which is what makes this recoverable at all.
 
-    Only the LOOKUP is third-party; the bytes still come from X's own CDN, so a
-    recovered file is the genuine original.
-    """
-    m = _X_STATUS.match((source or "").strip())
-    if not m:
-        return None
-    api = "https://api.fxtwitter.com/%s/status/%s" % (m.group("user"), m.group("id"))
+def _x_items(m):
+    """Share successful status lookups across posts from the same tweet."""
+    key = m["id"]
+    with _x_lock:
+        hit = _x_cache.get(key)
+        if hit and time.monotonic() - hit[0] < 300:
+            return hit[1]
+    user = "i" if m["user"] == "i/web" else m["user"]
+    api = "https://api.fxtwitter.com/%s/status/%s" % (user, key)
     req = urllib.request.Request(api, headers={"User-Agent": UA,
                                                "Accept": "application/json"})
     # FXTWITTER-FLAKY: the same id returns 404 and then 200 on the next attempt,
     # so a single 404 is not evidence the tweet is gone. Retry before believing
     # it; only a run of failures means the tweet is actually unavailable.
-    payload = None
-    for attempt in range(3):
+    for attempt in range(2):
         try:
-            with urllib.request.build_opener().open(req, timeout=20) as r:
+            with urllib.request.build_opener(_NoRedirect()).open(req, timeout=5) as r:
                 if r.status == 200:
                     payload = json.loads(r.read(1 << 20).decode("utf-8", "replace"))
                     if payload.get("code") == 200:
-                        break
+                        media = (payload.get("tweet") or {}).get("media") or {}
+                        items = tuple(item.get("url") or "" for item in (media.get("all") or [])[:4])
+                        if items:
+                            with _x_lock:
+                                _x_cache[key] = time.monotonic(), items
+                                if len(_x_cache) > 256:
+                                    _x_cache.popitem(last=False)
+                        return items
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                break
         except Exception:
             pass
-        payload = None
-        if attempt < 2:
-            time.sleep(1.5)
-    if not payload or payload.get("code") != 200:
-        return None
-    media = (payload.get("tweet") or {}).get("media") or {}
-    # X-SOURCE-RECOVERY: photos live under pbs.twimg.com, videos under
-    # video.twimg.com. "all" mixes both, so match on the extension the archive
-    # recorded rather than assuming an image.
-    for item in media.get("all") or []:
-        url = (item.get("url") or "").strip()
+        if not attempt:
+            time.sleep(.25)
+    return ()
+
+
+def _media_ext(parts):
+    if parts.netloc == "pbs.twimg.com":
+        fmt = urllib.parse.parse_qs(parts.query).get("format", [""])[0]
+        if fmt:
+            return _format(fmt)
+    return _format(os.path.splitext(parts.path)[1][1:].partition(":")[0])
+
+
+def _source_urls(source, ext):
+    """Prefer the specified attachment. Otherwise try each matching file."""
+    m = _X_STATUS.match(source)
+    urls = _x_items(m) if m else (source,)
+    if m and m["index"]:
+        i = int(m["index"]) - 1
+        urls = urls[i:i+1]
+    for url in urls:
         parts = urllib.parse.urlsplit(url)
-        if parts.scheme != "https" or parts.netloc not in ("pbs.twimg.com", "video.twimg.com"):
+        if m and parts.netloc not in ("pbs.twimg.com", "video.twimg.com"):
             continue
-        if _format(os.path.splitext(parts.path)[1][1:]) == ext:
-            return url
-    return None
+        if parts.scheme != "https" or parts.netloc not in _MEDIA_HOSTS or _media_ext(parts) != ext:
+            continue
+        if parts.netloc == "pbs.twimg.com" and parts.path.startswith("/media/"):
+            query = dict(urllib.parse.parse_qsl(parts.query), name="orig")
+            original = parts._replace(path=parts.path.partition(":")[0],
+                                      query=urllib.parse.urlencode(query)).geturl()
+            if original != url:
+                yield original
+        yield url
+
+
+def _x_media_url(source, ext):
+    if _X_STATUS.match(source):
+        return next(_source_urls(source, ext), None)
 
 
 def _download_source_bytes(url, size, ext):
     parts = urllib.parse.urlsplit(url)
     if (parts.scheme != "https" or parts.netloc not in _MEDIA_HOSTS
-            or _format(os.path.splitext(parts.path)[1][1:]) != ext):
+            or _media_ext(parts) != ext):
         return None
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": _MEDIA_HOSTS[parts.netloc]})
-    with urllib.request.build_opener(_NoRedirect()).open(req, timeout=45) as r:
+    with urllib.request.build_opener(_NoRedirect()).open(req, timeout=12) as r:
         mime = r.headers.get("Content-Type", "").partition(";")[0].strip().lower()
         length = r.headers.get("Content-Length")
         if (r.status != 200 or mime not in (_MEDIA_TYPES[ext], "application/octet-stream")
@@ -207,30 +240,35 @@ def _download_source_bytes(url, size, ext):
         return r.read(size + 1)
 
 
-def recover_source_md5(post):
-    """Return a candidate only when the source matches the recorded file metadata."""
-    if post.get("md5"):
-        return None
+def recover_source_media(post):
+    """Keep the bytes for the viewer. A known digest must match exactly."""
     try:
         url = (post.get("source") or "").strip()
         size = post.get("file_size")
         ext = _format(post.get("file_ext"))
         if ext not in _MEDIA_TYPES or type(size) is not int or not 0 < size <= _MAX_SOURCE:
             return None
-        # X-SOURCE-RECOVERY: an x.com status is not a media URL, so resolve it to
-        # the tweet's original image first. Danbooru stores X originals verbatim,
-        # so the recorded size still validates the download exactly.
-        if _X_STATUS.match(url):
-            url = _x_media_url(url, ext) or ""
-            if not url:
-                return None
-        data = _download_source_bytes(url, size, ext)
-        if valid_media_bytes(data, ext, size):
-            return hashlib.md5(data).hexdigest()
+        for candidate in _source_urls(url, ext):
+            try:
+                data = _download_source_bytes(candidate, size, ext)
+            except urllib.error.HTTPError as e:
+                if e.code in (403, 404, 410):
+                    continue
+                raise
+            if valid_media_bytes(data, ext, size):
+                digest = hashlib.md5(data).hexdigest()
+                if not post.get("md5") or digest == post["md5"]:
+                    return digest, data
     except Exception:
         # An unavailable source must not stall metadata ingestion.
         return None
     return None
+
+
+def recover_source_md5(post):
+    if not post.get("md5"):
+        match = recover_source_media(post)
+        return match[0] if match else None
 
 
 def store_candidate(con, pid, md5, source, ext, size):

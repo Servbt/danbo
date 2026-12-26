@@ -1,0 +1,205 @@
+"""Offline source recovery through the real HTTP handler and browsing cache."""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import http.client
+import io
+import json
+from pathlib import Path
+import shutil
+import sqlite3
+import struct
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.parse
+from unittest.mock import patch
+import zipfile
+import zlib
+
+import app
+import crawl
+import favorite_store as fs
+import mediacache as mc
+import search
+
+
+GIF = bytes.fromhex("47494638396101000100800000000000ffffff2c00000000010001000002024401003b")
+DIGEST = hashlib.md5(GIF).hexdigest()
+SOURCE = "https://i.pximg.net/archive.gif"
+URLS = search.urls(DIGEST, "gif", 1, 1)
+
+
+class SourceMediaTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name).resolve()
+        db = home / "test.db"
+        self.enterContext(patch.multiple(app, DB=str(db), TOKEN="test"))
+        self.enterContext(patch.multiple(mc, DB=str(db), MEDIA=str(home/"media")))
+        self.enterContext(patch.multiple(fs, ROOT=home/"archive", INDEX=home/"archive.db", DB=db))
+        self.enterContext(patch.object(search, "_MD5_RETRY", {}))
+        self.con = sqlite3.connect(db, isolation_level=None)
+        self.addCleanup(self.con.close)
+        for schema in ["schema", "favorites", "cache", "follows"]:
+            self.con.executescript(Path(schema+".sql").read_text(encoding="utf8"))
+        self.con.execute("INSERT INTO posts(id,created_at,source,size,ext,w,h,tags) "
+                         "VALUES(1,0,?,?,'gif',1,1,'fixture')", (SOURCE, len(GIF)))
+        self.server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.H)
+        threading.Thread(target=self.server.serve_forever, args=(.01,), daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.cdn = self.enterContext(patch("urllib.request.urlopen", side_effect=urllib.error.HTTPError(
+            "fixture", 404, "gone", {}, None)))
+        self.fetch = self.enterContext(patch.object(crawl, "_download_source_bytes", return_value=GIF))
+
+    def get(self, route, **headers):
+        client = http.client.HTTPConnection(*self.server.server_address, timeout=6)
+        try:
+            client.request("GET", route+"&k=test", headers=headers)
+            r = client.getresponse()
+            return r.status, r.headers, r.read()
+        finally:
+            client.close()
+
+    def media(self, kind, **headers):
+        return self.get("/img?" + urllib.parse.urlencode(
+            dict(id=1, u=URLS[kind], c=kind)), **headers)
+
+    def test_lazy_download_is_kept_for_viewer_and_grid(self):
+        gate = threading.Event()
+        def delayed(*args):
+            gate.wait(3)
+            return GIF
+        self.fetch.side_effect = delayed
+        try:
+            for _ in range(2):
+                post = json.loads(self.get("/api/post?id=1")[2])
+                self.assertTrue(post["checking"])
+            self.assertEqual(json.loads(self.get("/api/grid-updates?ids=1")[2])["pending"], [1])
+        finally:
+            gate.set()
+        for _ in range(100):
+            result = json.loads(self.get("/api/grid-updates?ids=1")[2])
+            if not result["pending"]:
+                break
+            time.sleep(.01)
+        self.assertEqual(result["posts"][0]["original"], URLS["original"])
+        self.assertEqual(self.media("original")[2], GIF)
+        status, headers, data = self.media("thumb720")
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["Content-Type"].startswith("image/") and data)
+        self.fetch.assert_called_once()
+        self.cdn.assert_not_called()
+
+    def test_known_digest_cdn_miss_concurrent_requests_share_source(self):
+        self.con.execute("UPDATE posts SET md5=?", (DIGEST,))
+        with ThreadPoolExecutor(2) as pool:
+            thumb, original = pool.map(self.media, ["thumb720", "original"])
+        self.assertEqual(thumb[0], 200)
+        self.assertEqual(original[2], GIF)
+        self.fetch.assert_called_once()
+        self.assertFalse(search.is_md5_restored(self.con, 1))
+        code, headers, data = self.media("original", Range="bytes=2-8")
+        self.assertEqual((code, headers["Content-Range"], data), (206, f"bytes 2-8/{len(GIF)}", GIF[2:9]))
+        self.assertEqual(self.media("original", Range="bytes=-4")[2], GIF[-4:])
+        self.assertEqual(self.media("original", Range="bytes=999-")[0], 416)
+
+    def test_viewer_promotes_existing_job_without_duplicating_it(self):
+        jobs = []
+        with patch.object(app._workers, "submit", side_effect=jobs.append), \
+             patch.object(search, "recover_md5_lazy", return_value=None) as recover:
+            app.enqueue_source(1, SOURCE)
+            app.enqueue_source(2, SOURCE)
+            app.enqueue_source(2, SOURCE, priority=True)
+            for job in jobs:
+                job()
+            self.assertEqual([call.args[1] for call in recover.call_args_list], [2, 1])
+
+    def test_known_digest_rejects_different_same_size_file_and_does_not_cache_error(self):
+        self.con.execute("UPDATE posts SET md5=?", (DIGEST,))
+        self.fetch.return_value = GIF.replace(b"89a", b"87a")
+        for _ in range(2):
+            code, headers, _ = self.media("original")
+            self.assertEqual((code, headers["Cache-Control"]), (404, "no-store"))
+        self.assertIsNone(mc.local_path(1, "original"))
+        self.fetch.assert_called_once()
+
+    def test_successful_proxy_reuses_full_response_only(self):
+        self.con.execute("UPDATE posts SET md5=?", (DIGEST,))
+        self.cdn.side_effect = None
+        for code, block in [(206, GIF[:4]), (200, GIF)]:
+            response = io.BytesIO(block)
+            response.status = code
+            response.headers = {"Content-Type": "image/gif"}
+            self.cdn.return_value = response
+            self.assertEqual(self.media("original", **({"Range":"bytes=0-3"} if code==206 else {}))[2], block)
+            if code == 206:
+                self.assertIsNone(mc.local_path(1, "original"))
+        for _ in range(100):
+            if mc.local_path(1, "original"):
+                break
+            time.sleep(.01)
+        self.assertEqual(self.media("original")[2], GIF)
+        self.assertEqual(self.cdn.call_count, 2)
+        self.fetch.assert_not_called()
+
+    def test_zip_without_hash_has_playable_route_and_checks_host(self):
+        self.con.execute("UPDATE posts SET ext='zip',source='https://i.pximg.net/frames.zip?original'")
+        post = json.loads(self.get("/api/post?id=1")[2])
+        self.assertEqual((post["thumb"], post["sample"], post["checking"]), ("source", "source.webm", False))
+        self.assertFalse(app.pixiv_zip("https://example.org/pximg.net/frames.zip"))
+        self.assertFalse(app.pixiv_zip("https://i.pximg.net@example.org/frames.zip"))
+        self.fetch.assert_not_called()
+
+    @unittest.skipUnless(shutil.which(app.FFMPEG), "requires ffmpeg")
+    def test_animation_preview_and_playback_reuse_zip(self):
+        self.con.execute("UPDATE posts SET ext='zip',source='https://i.pximg.net/frames.zip'")
+        def chunk(name, data):
+            return struct.pack(">I", len(data))+name+data+struct.pack(">I", zlib.crc32(name+data))
+        png = (b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR", struct.pack(">IIBBBBB",16,16,8,2,0,0,0))
+               +chunk(b"IDAT", zlib.compress(bytes(49*16)))+chunk(b"IEND", b""))
+        raw = io.BytesIO()
+        with zipfile.ZipFile(raw, "w") as z:
+            for i in range(3):
+                z.writestr(f"{i}.png", png)
+        with patch("urllib.request.build_opener") as opener:
+            opener.return_value.open.return_value = io.BytesIO(raw.getvalue())
+            thumb = self.get("/img?id=1&c=thumb720&u=source")
+            self.assertEqual((thumb[0], thumb[2][:3]), (200, b"\xff\xd8\xff"))
+            video = self.get("/img?id=1&c=sample&u=source.webm", Range="bytes=0-15")
+            self.assertEqual((video[0], video[2][4:8]), (206, b"ftyp"))
+            opener.return_value.open.assert_called_once()
+            self.cdn.assert_not_called()
+
+
+class AttachmentsTest(unittest.TestCase):
+    def test_x_index_and_original_size(self):
+        urls = ("https://pbs.twimg.com/media/first.jpg", "https://pbs.twimg.com/media/second?format=jpg&name=small")
+        with patch.object(crawl, "_x_items", return_value=urls):
+            candidates = list(crawl._source_urls("https://x.com/user/status/123/photo/2?s=9", "jpg"))
+            self.assertEqual(candidates, [urls[1].replace("small","orig"), urls[1]])
+            self.assertEqual(list(crawl._source_urls("https://twitter.com/user/status/123/photo/4","jpg")), [])
+
+    def test_x_unindexed_tries_next_matching_attachment(self):
+        urls = ("https://pbs.twimg.com/media/first.gif", "https://pbs.twimg.com/media/second.gif")
+        post = dict(source="https://x.com/user/status/123", file_ext="gif", file_size=len(GIF))
+        def download(url, *args):
+            return GIF if "second" in url else None
+        with patch.object(crawl, "_x_items", return_value=urls), \
+             patch.object(crawl, "_download_source_bytes", side_effect=download):
+            self.assertEqual(crawl.recover_source_media(post), (DIGEST, GIF))
+
+    def test_status_metadata_reused_and_untrusted_hosts_skipped(self):
+        with patch.object(crawl, "_x_cache", {}), patch("urllib.request.build_opener") as opener:
+            response = opener.return_value.open.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = json.dumps({"code": 200, "tweet":{"media":{"all":[
+                {"url":"https://pbs.twimg.com.example.org/media/file.jpg"},
+                {"url":"https://pbs.twimg.com/media/right.jpg"}]}}}).encode()
+            for suffix in ["", "/photo/2"]:
+                url = crawl._x_media_url("https://x.com/user/status/123"+suffix, "jpg")
+                self.assertEqual(url, "https://pbs.twimg.com/media/right.jpg?name=orig")
+            opener.return_value.open.assert_called_once()

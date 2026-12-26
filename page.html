@@ -206,6 +206,8 @@ button.pill[aria-pressed="true"]::before{content:'';width:7px;height:7px;border-
 .card-media.gone::before{content:"Image unavailable";font:600 10px/1.4 var(--mono);
  letter-spacing:.06em;text-align:center;padding:0 8px;text-transform:uppercase;opacity:.75}
 .card-media.gone img{display:none}
+.card-media.checking::before{content:"Checking source…";position:absolute;inset:0;
+ display:grid;place-items:center;color:var(--dim);font:600 11px/1.4 var(--mono)}
 /* HIDE-UNAVAILABLE: the tile keeps its slot in markup, but the whole card is
    removed from the flow when the filter is on, so the grid closes up. */
 body.hide-gone .card:has(.card-media.gone){display:none}
@@ -865,26 +867,45 @@ function updateCollectionHeading(){
 }
 
 let gridRequest=null, gridVersion=0;
-async function updateMissing(items,version){
- let waiting=items.filter(p=>p.checking);
- for(const delay of [600,1500,3500,7000,12000,20000]){
-  if(!waiting.length||version!==gridVersion)return;
+const viewerChecks=new WeakSet();
+const previewImages=new WeakMap();
+function refreshPreview(p){
+ const img=previewImages.get(p);
+ if(!img?.isConnected)return;
+ img.closest('.card-media')?.classList.remove('gone','checking');
+ if(p.ext==='gif' && p.original){
+  img.dataset.anim=imgUrl(p.original,p.id,'original');
+  gifObserver?.observe(img);
+ }
+ loadPreview(img,p);
+}
+
+// Follow the server's pending list, including jobs queued behind slow sources.
+// A deep link or related post may have no grid poll watching it.
+async function updateMissing(items,active){
+ const current=active || (()=>viewerPost===items[0]);
+ let waiting=items.filter(p=>p.checking), failures=0, delay=300;
+ while(waiting.length && current()){
   await new Promise(resolve=>setTimeout(resolve,delay));
-  if(version!==gridVersion)return;
-  const data=await api('/api/grid-updates?ids='+waiting.map(p=>p.id).join(','));
-  if(version!==gridVersion||!data?.pending)return;
-  for(const row of data.posts){
-   const p=waiting.find(it=>it.id===row.id);
-   if(!p)continue;
-   Object.assign(p,row,{thumb:row.thumb360,checking:false,recovery_candidate:true});
-   const shell=g.querySelector('.heart[data-id="'+p.id+'"]')?.closest('.card')?.querySelector('.card-media');
-   if(shell){
-    shell.classList.remove('gone');
-    loadPreview(shell.querySelector('img'),p);
-   }
+  if(!current())return;
+  delay=Math.min(active?4000:1000,delay*2);
+  waiting=waiting.filter(p=>p.checking);
+  const batch=waiting.filter(p=>!active || !viewerChecks.has(p)).slice(0,100);
+  if(!batch.length)continue;
+  const data=await api('/api/grid-updates?ids='+batch.map(p=>p.id).join(','),5000);
+  if(!current())return;
+  const valid=Array.isArray(data?.pending)&&Array.isArray(data?.posts);
+  if(!valid && ++failures<3)continue;
+  if(valid)failures=0;
+  for(const p of batch){
+   if(!p.checking)continue;
+   const row=valid && data.posts.find(it=>it.id===p.id);
+   if(!row && valid && data.pending.includes(p.id))continue;
+   if(row)Object.assign(p,row,{thumb:row.thumb360,recovery_candidate:true});
+   p.checking=false;
+   refreshPreview(p);
    if(viewerPost===p){recoveryCheck=null;renderView(p)}
   }
-  waiting=waiting.filter(p=>data.pending.includes(p.id));
  }
 }
 
@@ -976,7 +997,7 @@ async function run(reset,noPush){
    for(const p of fresh.slice(i,i+20))fragment.appendChild(card(p));
    g.appendChild(fragment);
   }
-  updateMissing(fresh,version);
+  updateMissing(fresh,()=>version===gridVersion);
   // Nothing new arrived on a scroll load -> we are at the end. Stop requesting
   // further pages; otherwise every scroll event re-fetches the same page.
   if(!reset && posts.length===beforeCount) atEnd=true;
@@ -1031,6 +1052,10 @@ function previewUrl(p){
 }
 
 function loadPreview(img,p){
+ if(p.checking && !p.thumb && !p.thumb720){
+  img.closest('.card-media')?.classList.add('checking');
+  return;
+ }
  const url=previewUrl(p);
  if(!url){
   /* UNAVAILABLE: nothing to load at all -- no recoverable md5 and no saved
@@ -1095,7 +1120,7 @@ function card(p,openPost,historyDetail){
  const favLabel=saved?'Remove from favorites':'Add to favorites';
  item.innerHTML=`<button type="button" class="card-open">
    <span class="card-media"><img loading="lazy" decoding="async" data-gif="${ext==='gif'?1:0}"
-    data-anim="${ext==='gif'?esc(imgUrl(p.original||p.sample,p.id,'original')):''}"
+    data-anim="${ext==='gif'&&(p.original||p.sample)?esc(imgUrl(p.original||p.sample,p.id,'original')):''}"
     alt="">
     <span class="save-badge"></span>
     ${marker?'<span class="media-badge">'+marker+'</span>':''}
@@ -1107,7 +1132,8 @@ function card(p,openPost,historyDetail){
     aria-label="${favLabel}" title="${favLabel}" aria-pressed="${saved}">
     <svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><use href="#gallery-heart"/></svg>
   </button>`;
- loadPreview(item.querySelector('img'),p);
+ previewImages.set(p,item.querySelector('img'));
+ loadPreview(previewImages.get(p),p);
  watchSave(item.querySelector('.save-badge'),p.id,saved);
  /* FOLLOW-CTX-FALLBACK: the fallback called openView(p.id) with no context, so
     openView searched the home `posts` array, missed a followed/related post, and
@@ -1126,7 +1152,8 @@ function tile(p,caption){
  d.innerHTML=`<img loading="lazy" decoding="async" alt="">
   ${isVid?'<span class="vbadge">▶</span>':''}
   <div class="cap">${esc(caption||('#'+p.id))}</div>`;
- loadPreview(d.querySelector('img'),p);
+ previewImages.set(p,d.querySelector('img'));
+ loadPreview(previewImages.get(p),p);
  d.addEventListener('click',()=>{
   // Open the tile in ITS OWN list, not the currently-open one. Passing ctx and
   // filtering `posts` was the bug that made recommendation clicks do nothing:
@@ -1148,16 +1175,26 @@ function isVideo(p){
 async function hydratePost(p){
  // Grid payloads are light (no tags/source) for speed. The viewer needs the
  // full record, so fetch it once and cache it on the object.
- if(p && p.tags && p.tags.length) return p;
  if(!p) return p;
+ const missing=!p.original&&!p.sample&&!p.thumb;
+ if(p.tags?.length && !missing)return p;
+ if(missing && p.__full?.id)delete p.__full;
  if(!p.__full){
   p.__full = api('/api/post?id='+p.id).catch(()=>null);
  }
  const full = await p.__full;
  if(full && full.id){
-  Object.assign(p, full);
+  // A completed source lookup can overtake a slower details response.
+  const recovered=!!p.original && !full.original;
+  if(recovered){
+   const {original,sample,thumb,thumb720,checking,recovery_candidate,restored,...details}=full;
+   Object.assign(p,details);
+  }else{
+   Object.assign(p,full);
+   if(missing)refreshPreview(p);
+  }
   p.__full = full;
- }
+ }else delete p.__full;
  return p;
 }
 
@@ -1617,6 +1654,8 @@ async function fRun(reset){
    if(grid) grid.appendChild(card(p));
   });
   if(fPosts.length) viewPosts['follow'] = fPosts;
+  const feed=fPosts;
+  updateMissing(list,()=>feed===fPosts);
   fPage++;
   if(!list.length || d.end || !added){ fEnd=true; if(end)end.style.display='block'; }
   else if(end) end.style.display='none';
@@ -1720,6 +1759,8 @@ async function loadHistory(){
    openView(p.id,'_history');
   },detail));
  });
+ const first=grid.firstChild;
+ updateMissing(list,()=>first===grid.firstChild);
  watchGifThumbs();
 }
 
@@ -2192,7 +2233,7 @@ function setStage(p){
  const ugoira=ext==='zip';
  const video=ext==='mp4'||ext==='webm'||ugoira;
  const url=ugoira?p.sample:(p.original||p.sample||p.thumb720||p.thumb);
- const key=JSON.stringify([p.id,url,video]);
+ const key=JSON.stringify([p.id,url,video,!!p.checking]);
  if(stage.dataset.media===key)return;
  stage.dataset.media=key;
  stage.classList.remove('gone');
@@ -2202,7 +2243,7 @@ function setStage(p){
  if(video||!url)clearViewerImage(vimg);
  vimg.hidden=video||!url;
  vimg.style.display=vimg.hidden?'none':'';
- if(!url){notice.textContent='Media unavailable';return}
+ if(!url){notice.textContent=p.checking?'Checking source…':'Media unavailable';return}
  if(video){
   const mv=document.createElement('video');
   /* PRELOAD-METADATA: the full file is not needed before playback starts; a
@@ -2387,6 +2428,10 @@ function renderView(p=posts[curIdx]){
  const changed=viewerPost?.id!==p.id;
  showViewer(p);
  setStage(p);
+ if(p.checking && !viewerChecks.has(p)){
+  viewerChecks.add(p);
+  updateMissing([p]).finally(()=>viewerChecks.delete(p));
+ }
  const remote=isRemotePost(p);
  const standalone=curIdx<0;
  const sources={pixiv:'Pixiv',rule34:'Rule34',pawchive:'Pawchive'};
@@ -2397,7 +2442,12 @@ function renderView(p=posts[curIdx]){
  view.dataset.mediaSource=remote?p.source:'danbo';
  $('vsource').textContent=source+' / '+type;
  $('vtitle').innerHTML=esc(p.title||'Post #'+postId)+(p.restored===true?restoredBadge:'');
- checkRecovery(p);
+ if(!p.checking)checkRecovery(p);
+ else{
+  recoveryCheck=null;
+  view.removeAttribute('data-recovered');
+  $('vrecovery').replaceChildren();
+ }
  const tg=p.tags||[],cats=p.tagcats||[];
  const artists=tg.filter((_,i)=>cats[i]==='artist').map(t=>t.replace(/_/g,' '));
  $('vbyline').textContent=artists.length?'By '+artists.join(', '):p.author?(p.source==='rule34'?'Uploaded by ':'By ')+p.author:'';
@@ -2644,7 +2694,8 @@ function buildStrip(){
   button.setAttribute('aria-label','View post '+(p.src_id??p.id));
   if(i===curIdx)button.setAttribute('aria-current','true');
   const img=document.createElement('img');
-  img.loading='lazy';img.src=imgUrl(p.thumb,p.id,'thumb');img.alt='';
+  img.loading='lazy';img.alt='';
+  if(p.thumb)img.src=imgUrl(p.thumb,p.id,'thumb');
   /* STRIP-UNAVAILABLE: a post with no image at all still needs its slot here so
      data-i keeps pointing at the right index in `posts`; it is marked instead of
      shown, and the Hide unavailable filter removes it. */
@@ -2688,6 +2739,8 @@ async function loadRecs(id){
  recPosts.set(ctx,list);
  viewPosts[ctx]=list;
  list.forEach(p=>{p._ctx=ctx;row.appendChild(tile(p,'#'+p.id))});
+ const first=row.firstChild;
+ updateMissing(list,()=>first===row.firstChild && viewerPost?.id===id);
 }
 
 /* GRID_SNAPSHOT: the grid list must survive a round-trip through a rec list,
@@ -2741,7 +2794,7 @@ function closeView(noHistory){
    here, but those posts do have URLs and are rare. */
 function postUnavailable(p){
  if(!p) return true;
- return !p.thumb && !p.original && !p.sample;
+ return !p.checking && !p.thumb && !p.original && !p.sample;
 }
 
 /* Next index in direction d that the filter allows, or -1 if there is none. */

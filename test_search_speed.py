@@ -62,10 +62,10 @@ class SearchSpeed(unittest.TestCase):
 
     def test_delayed_recovery_does_not_hold_response(self):
         ran, release = threading.Event(), threading.Event()
-        def slow(*args):
+        def slow(*args, **kwargs):
             ran.set()
             release.wait(3)
-        self.c.execute("UPDATE posts SET source='https://example.invalid/1.png' WHERE id=1")
+        self.c.execute("UPDATE posts SET source='https://i.pximg.net/1.png' WHERE id=1")
         row=self.c.execute("SELECT "+search.COLS+" FROM posts p WHERE id=1").fetchone()
         with patch.object(app,'DB',str(self.db)), patch.object(search,'recover_md5_lazy',side_effect=slow) as call:
             try:

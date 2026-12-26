@@ -30,6 +30,7 @@ import recommend as R
 import mediacache as MC
 import favorite_store as FS
 import recovery
+import crawl
 
 DB = os.environ.get("DANBO_DB", os.path.join(HERE, "danbooru.db"))
 TOKEN = os.environ.get("DANBO_TOKEN", "")
@@ -220,7 +221,10 @@ _pages = OrderedDict()
 _totals = OrderedDict()
 _grid_lock = threading.Lock()
 _jobs = set()
+_waiting = OrderedDict()
 _workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="grid")
+_source_slots = threading.BoundedSemaphore(3)
+_source_locks = [threading.Lock() for _ in range(64)]
 
 
 def search_page(con, query, sort, page, per, anim, preview=None):
@@ -263,18 +267,106 @@ def search_page(con, query, sort, page, per, anim, preview=None):
     return result
 
 
-def enqueue_source(pid, source):
+def pixiv_zip(source):
+    return (source.startswith("https://i.pximg.net/") and
+            urllib.parse.urlsplit(source).path.endswith(".zip"))
+
+
+def animation_zip(pid, source, work):
+    """Share one Pixiv download between a thumbnail and playback."""
+    saved = FS.local(str(pid), "original")
+    if saved and saved[1] == "application/zip":
+        return saved[0]
+    if not pixiv_zip(source):
+        raise ValueError("unsupported animation source")
+    stem = hashlib.sha256(source.encode()).hexdigest()[:32]
+    key = "ugoira-zip-" + stem
+    with _source_locks[pid % len(_source_locks)]:
+        cached = MC.local_path(key, "ugoira")
+        if cached:
+            return cached
+        path = os.path.join(work, "ugoira.zip")
+        req = urllib.request.Request(source, headers={"User-Agent": UA, "Referer": "https://www.pixiv.net/"})
+        with _source_slots, urllib.request.build_opener(crawl._NoRedirect()).open(req, timeout=30) as r:
+            with open(path, "wb") as f:
+                shutil.copyfileobj(r, f)
+        if not zipfile.is_zipfile(path):
+            raise ValueError("invalid animation archive")
+        if os.path.getsize(path) <= min(MC.MAX_ORIGINAL, MC.CACHE_CAP):
+            try:
+                with open(path, "rb") as f:
+                    MC.store(key, "ugoira", stem, "zip", f.read(), "application/zip")
+            except (OSError, sqlite3.Error):
+                pass
+        return path
+
+
+def source_file(pid, kind, url, fetch):
+    """Resolve only the archived post's own media, never a caller-supplied source."""
+    if kind not in ("original", "thumb720", "thumb"):
+        return None
+    row = db().execute("SELECT md5,ext,size,source FROM posts WHERE id=?", (pid,)).fetchone()
+    if not row:
+        return None
+    digest, ext, size, source = row
+    if (not digest or not source or ext == "zip" or ext not in FS.TYPES
+            or url != S.urls(digest, ext, 0, 0)["thumb360" if kind == "thumb" else kind]):
+        return None
+    with _source_locks[pid % len(_source_locks)]:
+        path = MC.local_path(pid, "original")
+        if not path and fetch:
+            with _source_slots:
+                if not S.recover_md5_lazy(db(), pid, source, cache=MC.store, expected=digest):
+                    return None
+            path = MC.local_path(pid, "original")
+        if not path or os.path.basename(path) != f"{digest}.{ext}":
+            return None
+        if kind == "original":
+            return path, FS.TYPES[ext]
+        # A lost CDN thumbnail should not require transferring a video or large
+        # original to every grid. Both sizes can reuse this one preview.
+        preview = MC.local_path(pid, "thumb720")
+        if not preview:
+            try:
+                with _source_slots:
+                    result = subprocess.run(
+                        [FFMPEG, "-nostdin", "-v", "error", "-protocol_whitelist", "file",
+                         "-threads", "1", "-i", path, "-frames:v", "1",
+                         "-vf", "scale=720:720:force_original_aspect_ratio=decrease",
+                         "-threads", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12, check=True)
+                if MC.store(pid, "thumb720", digest, "jpg", result.stdout, "image/jpeg"):
+                    preview = MC.local_path(pid, "thumb720")
+            except (OSError, sqlite3.Error, subprocess.SubprocessError, ValueError):
+                pass
+        if preview:
+            return preview, "image/webp" if preview.endswith(".webp") else "image/jpeg"
+        if FS.TYPES[ext].startswith("image/") and size and size <= 2 * 1024 * 1024:
+            return path, FS.TYPES[ext]
+    return None
+
+
+def enqueue_source(pid, source, priority=False):
     # One bounded queue per app. No network work on the response thread.
     with _grid_lock:
         if pid in _jobs:
+            if priority and pid in _waiting:
+                _waiting.move_to_end(pid, last=False)
             return True
-        if len(_jobs)>=64:
+        if len(_jobs) >= (68 if priority else 64):
             return False
         _jobs.add(pid)
+        _waiting[pid] = source
+        if priority:
+            _waiting.move_to_end(pid, last=False)
 
     def work():
+        with _grid_lock:
+            pid, source = _waiting.popitem(last=False)
         try:
-            if S.recover_md5_lazy(db(), pid, source):
+            with _source_locks[pid % len(_source_locks)]:
+                recovered = S.recover_md5_lazy(db(), pid, source, cache=MC.store)
+            if recovered:
                 with _grid_lock:
                     _pages.clear()
         finally:
@@ -285,13 +377,15 @@ def enqueue_source(pid, source):
     return True
 
 
-def post_payload(con, r, favs, big=False, follows=None, light=False):
+def post_payload(con, r, favs, big=False, follows=None, light=False, priority=False):
     """One post's full payload, including per-tag categories and all URLs."""
     md5 = r[2]
     saved = not md5 and FS.local(str(r[0]), "original")
     checking = False
-    if not saved and not md5 and (r[10] or "").strip().lower().startswith("https://"):
-        checking = enqueue_source(r[0], r[10])
+    source = (r[10] or "").strip()
+    ugoira = r[3] == "zip" and pixiv_zip(source)
+    if not saved and not md5 and not ugoira and crawl.supported_source(source):
+        checking = enqueue_source(r[0], r[10], priority)
     ur = S.urls(md5, r[3], r[5], r[6]) or {}
     marked = S.is_md5_restored(con, r[0])
     restored = recovery.badge(con, r[0], md5, r[3], r[4], r[5], r[6], marked, r[0] in favs)
@@ -305,6 +399,8 @@ def post_payload(con, r, favs, big=False, follows=None, light=False):
             sample = "saved.webm" if FS.local(str(r[0]), "sample") else "saved"
         ur = {"original": "saved", "thumb720": "saved", "thumb360": "saved",
               "sample": sample}
+    if ugoira and (not ur or ur.get("sample") == "saved"):
+        ur.update(thumb720="source", thumb360="source", sample="source.webm")
     tags = [] if light else (r[11] or "").split()
     cats = tag_cats(con, tags)
     fset = follows if follows is not None else set()
@@ -488,7 +584,9 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        if cache:
+        if code >= 400:
+            self.send_header("Cache-Control", "no-store")
+        elif cache:
             self.send_header("Cache-Control", cache)
         elif "json" in ctype:
             self.send_header("Cache-Control", "no-store")
@@ -555,10 +653,11 @@ class H(BaseHTTPRequestHandler):
             with _grid_lock:
                 pending = _jobs.intersection(ids)
             for pid in ids:
-                row = con.execute(f"SELECT {S.COLS} FROM posts p WHERE id=? AND md5 IS NOT NULL",
-                                  (pid,)).fetchone()
-                if row and row[2]:
-                    updates.append(dict(id=pid, **S.urls(row[2],row[3],row[5],row[6])))
+                if pid in pending:
+                    continue  # The hash can be committed just before the original is cached.
+                row = con.execute("SELECT md5,ext,w,h FROM posts WHERE id=?", (pid,)).fetchone()
+                if row and row[0]:
+                    updates.append(dict(id=pid, **S.urls(*row)))
             return self._send(200, json.dumps(dict(posts=updates, pending=list(pending))))
         if u.path == "/api/recovery/favorites":
             try:
@@ -885,7 +984,7 @@ class H(BaseHTTPRequestHandler):
                 if not r:
                     return self._send(404, json.dumps({"error": "not found"}))
                 payload = post_payload(con, r, fav_ids(con), big=True,
-                                       follows=follow_set(con))
+                                       follows=follow_set(con), priority=True)
                 # Viewing is what triggers cache-on-view and the history entry.
                 MC.record_view(pid, payload)
                 return self._send(200, json.dumps(payload))
@@ -1205,7 +1304,11 @@ class H(BaseHTTPRequestHandler):
             # UGOIRA-IMG-HOOK: a ugoira's playable source is VP9 webm, which iOS
             # will not play reliably. Serve an H.264 copy instead; fall through to
             # the normal proxy if conversion is not possible.
-            if _kind == "sample" and _url.endswith(".webm"):
+            if _kind == "sample" and _url == "source.webm":
+                if self._ugoira_from_source(_pid, self.headers.get("Range")):
+                    return
+                return self._send(404, b"", "text/plain")
+            if _kind == "sample" and _url.startswith("https://cdn.donmai.us/") and _url.endswith(".webm"):
                 _mp4 = self._ugoira_mp4(_pid, _url, self.headers.get("Range"))
                 if _mp4 is not None:
                     return _mp4
@@ -1370,7 +1473,7 @@ class H(BaseHTTPRequestHandler):
         return rows, total
 
     def _img(self, url, kind, pid, rng=None):
-        """Serve from the local cache when present, else CDN + cache in background.
+        """Serve from the local cache when present, else proxy one CDN request.
 
         Keeps images working after Danbooru deletes a post: once viewed (or
         favourited) the bytes are ours. Range passes through for video.
@@ -1389,15 +1492,15 @@ class H(BaseHTTPRequestHandler):
                 path = MC.best_for(post_id) if MC.is_preserved(post_id) else None
             if path:
                 return self._serve_local(post_id, kind, rng)
-            # UGOIRA-THUMB-FALLBACK: a ugoira whose CDN previews are gone has no
-            # grid image at all. The source zip's first frame is a perfectly good
-            # thumbnail, so build one rather than showing an empty card.
-            if kind in ("thumb", "thumb720"):
+            if kind in ("thumb", "thumb720") and url in ("", "source"):
                 made = self._ugoira_thumb(post_id, kind, rng)
                 if made is not None:
                     return made
-            # not cached yet: fetch in the background, serve from CDN this time
-            MC.cache_async(post_id, kind, url)
+                return self._send(404, b"", "text/plain")
+            if kind in ("thumb", "thumb720") and S.is_md5_restored(db(), post_id):
+                local = source_file(post_id, kind, url, fetch=False)
+                if local:
+                    return self._serve_file(local[0], rng, local[1])
         return self._proxy(url, rng, post_id, kind)
 
     def _serve_local(self, post_id, kind, rng=None, gone=None):
@@ -1414,33 +1517,9 @@ class H(BaseHTTPRequestHandler):
             path = MC.best_for(post_id)
         if not path:
             return self._send(gone or 404, b"", "text/plain")
-        try:
-            with open(path, "rb") as f:
-                data = f.read()
-        except Exception:
+        ext = os.path.splitext(path)[1][1:].lower()
+        if not self._serve_file(path, rng, FS.TYPES.get(ext, "application/octet-stream")):
             return self._send(gone or 404, b"", "text/plain")
-        low = path.lower()
-        ctype = ("video/mp4" if low.endswith(".mp4") else
-                 "video/webm" if low.endswith(".webm") else
-                 "image/jpeg" if low.endswith((".jpg", ".jpeg")) else
-                 "image/png" if low.endswith(".png") else
-                 "image/webp" if low.endswith(".webp") else
-                 "image/gif" if low.endswith(".gif") else
-                 "application/octet-stream")
-        if rng:
-            m = re.match(r"bytes=(\d*)-(\d*)", rng)
-            if m:
-                total = len(data)
-                a = int(m.group(1) or 0)
-                b = int(m.group(2)) if m.group(2) else total - 1
-                b = min(b, total - 1)
-                return self._send(206, data[a:b + 1], ctype, {
-                    "Accept-Ranges": "bytes",
-                    "Content-Range": f"bytes {a}-{b}/{total}",
-                    "X-Danbo-Cache": "hit"}, cache=_media_cache_header(ctype))
-        return self._send(200, data, ctype,
-                          {"Accept-Ranges": "bytes", "X-Danbo-Cache": "hit"},
-                          cache=_media_cache_header(ctype))
 
     def _ugoira_thumb(self, post_id, kind, rng=None):
         """Make a grid thumbnail from a ugoira's source zip first frame.
@@ -1460,26 +1539,22 @@ class H(BaseHTTPRequestHandler):
             if not row or row[1] != "zip":
                 return None
             source = (row[0] or "").strip()
-            if "pximg.net" not in source or not urllib.parse.urlsplit(source).path.endswith(".zip"):
+            if not pixiv_zip(source):
                 return None
             key = "ugoira-thumb-" + hashlib.sha256(source.encode()).hexdigest()[:32]
             cached = MC.local_path(key, "ugoira")
             if cached:
                 return self._serve_file(cached, rng, "image/jpeg")
             with tempfile.TemporaryDirectory() as work:
-                zpath = os.path.join(work, "ugoira.zip")
-                req = urllib.request.Request(
-                    source, headers={"User-Agent": UA,
-                                     "Referer": "https://www.pixiv.net/"})
-                with urllib.request.urlopen(req, timeout=180) as r, open(zpath, "wb") as f:
-                    shutil.copyfileobj(r, f)
+                zpath = animation_zip(pid, source, work)
                 with zipfile.ZipFile(zpath) as z:
                     names = sorted(n for n in z.namelist()
                                    if n.lower().endswith((".jpg", ".jpeg", ".png")))
                     if not names:
                         return None
                     first = z.read(names[0])
-                raw = os.path.join(work, "first.img")
+                # FFmpeg interprets .img as GEM even for a valid PNG or JPEG.
+                raw = os.path.join(work, "first" + os.path.splitext(names[0])[1].lower())
                 with open(raw, "wb") as f:
                     f.write(first)
                 out = os.path.join(work, "thumb.jpg")
@@ -1496,9 +1571,9 @@ class H(BaseHTTPRequestHandler):
                         MC.store(key, "ugoira", key[13:], "jpg", data, "image/jpeg")
                     except (OSError, sqlite3.Error):
                         pass
-                    return self._send(200, data, "image/jpeg",
-                                      {"X-Danbo-Cache": "generated"},
-                                      cache="public, max-age=86400")
+                    self._send(200, data, "image/jpeg",
+                               {"X-Danbo-Cache": "generated"}, cache="public, max-age=86400")
+                    return True
         except Exception as e:
             print(f"ugoira thumb fallback failed for {post_id}: {e}", flush=True)
             return None
@@ -1524,37 +1599,27 @@ class H(BaseHTTPRequestHandler):
             source = (row[0] or "").strip()
             # The recorded source may carry a query string (?original), so test
             # the PATH for the .zip suffix rather than the whole URL.
-            if "pximg.net" not in source or not urllib.parse.urlsplit(source).path.endswith(".zip"):
+            if not pixiv_zip(source):
                 return None
             key = "ugoira-src-" + hashlib.sha256(source.encode()).hexdigest()[:32]
             cached = MC.local_path(key, "ugoira")
             if cached:
                 return self._serve_file(cached, rng, "video/mp4")
             with tempfile.TemporaryDirectory() as work:
-                zpath = os.path.join(work, "ugoira.zip")
-                req = urllib.request.Request(
-                    source, headers={"User-Agent": UA,
-                                     "Referer": "https://www.pixiv.net/"})
-                with urllib.request.urlopen(req, timeout=180) as r, open(zpath, "wb") as f:
-                    shutil.copyfileobj(r, f)
-                frames = os.path.join(work, "frames")
-                os.makedirs(frames, exist_ok=True)
+                zpath = animation_zip(pid, source, work)
+                seq = os.path.join(work, "seq")
+                os.makedirs(seq)
                 with zipfile.ZipFile(zpath) as z:
                     names = sorted(n for n in z.namelist()
                                    if n.lower().endswith((".jpg", ".jpeg", ".png")))
                     if not names:
                         return None
-                    for n in names:
-                        z.extract(n, frames)
+                    # Number frames directly, without extracting archive paths.
+                    ext = os.path.splitext(names[0])[1].lower()
+                    for i, name in enumerate(names):
+                        with z.open(name) as frame, open(os.path.join(seq, f"{i:05d}{ext}"), "wb") as dest:
+                            shutil.copyfileobj(frame, dest)
                 tmp = os.path.join(work, "converted.mp4")
-                # The zip's frames are numbered; ffmpeg's image2 demuxer needs a
-                # contiguous pattern, so rename to a zero-padded sequence first.
-                seq = os.path.join(work, "seq")
-                os.makedirs(seq, exist_ok=True)
-                for i, n in enumerate(names):
-                    shutil.move(os.path.join(frames, n),
-                                os.path.join(seq, f"{i:05d}{os.path.splitext(n)[1].lower()}"))
-                ext = os.path.splitext(names[0])[1].lower()
                 cmd = [FFMPEG, "-y", "-loglevel", "error",
                        "-framerate", "12", "-i", os.path.join(seq, f"%05d{ext}"),
                        # UGOIRA-FULLRANGE: JPEG frames are full-range, so ffmpeg
@@ -1597,8 +1662,8 @@ class H(BaseHTTPRequestHandler):
                 src_path = str(archived) if archived else os.path.join(work, "source.webm")
                 if not archived:
                     req = urllib.request.Request(url, headers={"User-Agent": UA})
-                    with urllib.request.urlopen(req, timeout=120) as r, open(src_path, "wb") as f:
-                        f.write(r.read())
+                    with urllib.request.urlopen(req, timeout=12) as r, open(src_path, "wb") as f:
+                        shutil.copyfileobj(r, f)
                 tmp = os.path.join(work, "converted.mp4")
                 cmd = [FFMPEG, "-y", "-loglevel", "error", "-i", src_path,
                        # UGOIRA-EVEN-DIMS: H.264 requires even dimensions and some
@@ -1631,15 +1696,17 @@ class H(BaseHTTPRequestHandler):
             start, end = 0, size - 1
             code = 200
             if rng:
-                m = re.match(r"bytes=(\d*)-(\d*)", rng)
+                m = re.fullmatch(r"bytes=(\d*)-(\d*)", rng)
                 if m:
                     if m.group(1):
                         start = int(m.group(1))
-                    if m.group(2):
-                        end = min(int(m.group(2)), size - 1)
+                        if m.group(2):
+                            end = min(int(m.group(2)), size - 1)
+                    else:
+                        start = max(0, size - int(m.group(2) or 0))
                     if start > end or start >= size:
-                        return self._send(416, b"", "text/plain",
-                                          extra={"Content-Range": f"bytes */{size}"})
+                        self._send(416, b"", "text/plain", extra={"Content-Range": f"bytes */{size}"})
+                        return True
                     code = 206
             length = end - start + 1
             self.send_response(code)
@@ -1648,6 +1715,7 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Cache-Control", _media_cache_header(ctype))
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Danbo-Cache", "hit")
             if code == 206:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             self.end_headers()
@@ -1663,8 +1731,19 @@ class H(BaseHTTPRequestHandler):
                     self.wfile.write(chunk)
                     remaining -= len(chunk)
             return True
+        except (ConnectionResetError, BrokenPipeError):
+            return True
         except Exception:
             return False
+
+    def _cdn_miss(self, post_id, kind, url, rng, status):
+        if url.startswith("https://cdn.donmai.us/"):
+            local = source_file(post_id, kind, url, fetch=True)
+            if local:
+                return self._serve_file(local[0], rng, local[1])
+            if kind in ("thumb", "thumb720") and self._ugoira_thumb(post_id, kind, rng):
+                return
+        return self._serve_local(post_id, kind, rng, gone=status)
 
     def _proxy(self, url, rng=None, post_id=0, kind="thumb"):
         """Stream a CDN asset, honouring Range requests.
@@ -1703,7 +1782,7 @@ class H(BaseHTTPRequestHandler):
             headers["Range"] = rng
         try:
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=45) as r:
+            with urllib.request.urlopen(req, timeout=12 if url.startswith("https://cdn.donmai.us/") else 45) as r:
                 status = r.status
                 ctype = r.headers.get("Content-Type", "image/jpeg")
                 clen = r.headers.get("Content-Length")
@@ -1712,8 +1791,8 @@ class H(BaseHTTPRequestHandler):
                 data = r.read()
         except urllib.error.HTTPError as e:
             # Gone upstream: fall back to the preserved favourite copy.
-            if e.code in (403, 404, 410) and post_id:
-                return self._serve_local(post_id, kind, rng, gone=e.code)
+            if post_id and (e.code in (403, 404, 410, 429) or e.code >= 500):
+                return self._cdn_miss(post_id, kind, url, rng, e.code)
             # 416 = range not satisfiable; pass it through with its own headers
             extra = {}
             cr = e.headers.get("Content-Range")
@@ -1722,9 +1801,12 @@ class H(BaseHTTPRequestHandler):
             return self._send(e.code, b"", "text/plain", extra)
         except Exception:
             if post_id:
-                return self._serve_local(post_id, kind, rng, gone=502)
+                return self._cdn_miss(post_id, kind, url, rng, 502)
             return self._send(502, b"", "text/plain")
 
+        if post_id and url.startswith("https://cdn.donmai.us/") and (
+                not data or ctype.startswith(("text/", "application/json"))):
+            return self._cdn_miss(post_id, kind, url, rng, 502)
         extra = {"Accept-Ranges": accept or "bytes"}
         if crange:
             extra["Content-Range"] = crange
@@ -1732,6 +1814,17 @@ class H(BaseHTTPRequestHandler):
         if not clen:
             extra["Content-Length"] = str(len(data))
         self._send(status if status in (200, 206) else 200, data, ctype, extra, cache=cache)
+        # Cache the completed response instead of starting a duplicate request
+        # for every cold load. A video range is never a complete original.
+        if (post_id and kind in MC.KINDS and status == 200 and not rng and not crange
+                and ctype.startswith(("image/", "video/", "application/zip"))):
+            try:
+                match = re.search(r"[0-9a-f]{32}", url)
+                stem = match[0] if match else hashlib.sha256(url.encode()).hexdigest()[:32]
+                ext = os.path.splitext(urllib.parse.urlsplit(url).path)[1] or ".bin"
+                MC.store(post_id, kind, stem, ext, data, ctype)
+            except (OSError, sqlite3.Error, ValueError):
+                pass
 
 
 def main():

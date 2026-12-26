@@ -534,38 +534,53 @@ def urls(md5, ext, w, h):
 
 
 # Remember failed source checks so rendering a page does not repeat them.
-_MD5_RETRY = {}          # post_id -> monotonic time of last failed attempt
+_MD5_RETRY = {}          # (post id, source, digest) -> monotonic time of last failure
 _MD5_RETRY_TTL = 6 * 3600
 # X-SOURCE-RECOVERY: fxtwitter rate-limits bursts, and a throttled lookup looks
 # exactly like a dead tweet. A 6h lockout would strand posts that would succeed
 # moments later, so an X failure is retried after a short cooldown instead.
-_X_RETRY_TTL = 10 * 60
+_X_RETRY_TTL = 60
 
 
-def recover_md5_lazy(con, post_id, source, now=None):
+def recover_md5_lazy(con, post_id, source, now=None, *, cache=None, expected=None):
     """Resolve a candidate only for the current post, without overwriting a known hash."""
     now = now if now is not None else time.monotonic()
     src = source or ""
-    is_x = ("twitter.com/" in src) or ("x.com/" in src)
+    is_x = ("twitter.com/" in src) or ("x.com/" in src) or ("twimg.com/" in src)
     ttl = _X_RETRY_TTL if is_x else _MD5_RETRY_TTL
-    last = _MD5_RETRY.get(post_id)
+    key = (post_id, source, expected)
+    last = _MD5_RETRY.get(key)
     if last is not None and now - last < ttl:
         return None
     try:
         import crawl
-        row = con.execute("SELECT ext,size FROM posts WHERE id=? AND source=? "
-                          "AND (md5 IS NULL OR md5='')", (post_id, source)).fetchone()
+        sql = "SELECT ext,size FROM posts WHERE id=? AND source=? AND coalesce(md5,'')=?"
+        args = (post_id, source, expected or "")
+        row = con.execute(sql, args).fetchone()
         if not row:
             return None
         ext, size = row
-        md5 = crawl.recover_source_md5({"id": post_id, "source": source,
-                                        "file_ext": ext, "file_size": size})
-        if md5 and crawl.store_candidate(con, post_id, md5, source, ext, size):
-            _MD5_RETRY.pop(post_id, None)
+        match = crawl.recover_source_media({"id": post_id, "source": source, "md5": expected,
+                                          "file_ext": ext, "file_size": size})
+        if match:
+            md5, data = match
+            if expected:
+                if md5 != expected or con.execute(sql, args).fetchone() != row:
+                    return None
+            elif not crawl.store_candidate(con, post_id, md5, source, ext, size):
+                return None
+            _MD5_RETRY.pop(key, None)
+            if cache:
+                try:
+                    cache(post_id, "original", md5, ext, data, crawl._MEDIA_TYPES[crawl._format(ext)])
+                except (OSError, ValueError, sqlite3.Error):
+                    pass  # The CDN may still work if the browsing cache is full.
             return md5
     except Exception:
         pass
-    _MD5_RETRY[post_id] = now
+    if len(_MD5_RETRY) >= 4096:
+        _MD5_RETRY.pop(next(iter(_MD5_RETRY), None), None)
+    _MD5_RETRY[key] = now
     return None
 
 

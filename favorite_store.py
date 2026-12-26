@@ -115,7 +115,7 @@ def statuses(ids):
         return {}
 
 
-def local(uid, kind):
+def local(uid, kind, *, make_thumbnail=None):
     """Only resolve a verified file by post ID. Never accept a client path."""
     if not UID.fullmatch(str(uid)) or not INDEX.is_file():
         return None
@@ -134,8 +134,10 @@ def local(uid, kind):
             return (clip, "video/webm") if clip.is_file() else None
         if kind in ("thumb", "thumb720", "sample"):
             preview = path.with_suffix(".preview.jpg")
-            if preview.is_file():
+            if preview.is_file() and preview.stat().st_size:
                 return preview, "image/jpeg"
+            if make_thumbnail and kind in ("thumb", "thumb720") and ext != "zip":
+                return make_thumbnail(uid, path)
     except (sqlite3.Error, OSError, KeyError):
         pass
     return None

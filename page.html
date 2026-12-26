@@ -870,6 +870,8 @@ let gridRequest=null, gridVersion=0;
 const viewerChecks=new WeakSet();
 const previewImages=new WeakMap();
 function refreshPreview(p){
+ const stripImg=stripImages.get(p);
+ if(stripImg?.isConnected)loadPreview(stripImg,p);
  const img=previewImages.get(p);
  if(!img?.isConnected)return;
  img.closest('.card-media')?.classList.remove('gone','checking');
@@ -1051,50 +1053,64 @@ function previewUrl(p){
  return '';
 }
 
+const stripImages=new WeakMap();
+const decodedPreviews=new WeakMap();
 function loadPreview(img,p){
+ const shell=img.closest('.card-media,button[data-i]');
+ img.onerror=null;
  if(p.checking && !p.thumb && !p.thumb720){
-  img.closest('.card-media')?.classList.add('checking');
+  shell?.classList.add('checking');
   return;
  }
- const url=previewUrl(p);
- if(!url){
-  /* UNAVAILABLE: nothing to load at all -- no recoverable md5 and no saved
-     copy. Mark the slot so it reads as unavailable, not as a blank tile. */
-  const shell=img.closest('.card-media');
-  if(shell)shell.classList.add('gone');
-  return;
+ shell?.classList.remove('checking','gone');
+ const urls=new Set();
+ const add=url=>{if(url)urls.add(url)};
+ add(previewUrl(p));
+ const small=p.thumb360||p.thumb;
+ if(small && small!==p.thumb720)add(imgUrl(small,p.id,'thumb'));
+ // A Danbooru sample is often still available after both thumbnails disappear.
+ // Never assign a video, animation archive or playback URL to an image.
+ if(p.sample && p.sample!==p.original && /\.(?:jpe?g|webp|png|avif)(?:[?#]|$)/i.test(p.sample)){
+  add(imgUrl(p.sample,p.id,'sample'));
  }
- const fallback=p.thumb && imgUrl(p.thumb,p.id,'thumb');
- const markGone=()=>{
-  const shell=img.closest('.card-media');
-  if(!shell)return;
-  /* UGOIRA-RETRY: a generated thumbnail can take a few seconds to build the
-     first time, and a browser that cached the earlier 404 keeps showing
-     "Image unavailable" forever. Retry once with a cache-busting parameter
-     before giving up, so a slow first generation still resolves. */
-  if(!shell.dataset.retried){
-   shell.dataset.retried='1';
-   setTimeout(()=>{
-    const retry=url+(url.includes('?')?'&':'?')+'r='+Date.now();
-    const probe=new Image();
-    probe.onload=()=>{img.src=retry;shell.classList.remove('gone')};
-    probe.onerror=()=>shell.classList.add('gone');
-    probe.src=retry;
-   },1200);
+ add(decodedPreviews.get(p));
+ if(shell && !isRemotePost(p) && p.original && /^(?:jpe?g|webp|png|avif)$/i.test(p.ext)){
+  // Only a visible, lazy-loaded card with no working preview needs the original.
+  if(shell.classList.contains('card-media') || (p.size>0 && p.size<=2*1024*1024))
+   add(imgUrl(p.original,p.id,'original'));
+ }
+ const choices=[...urls];
+ let retryAnimation=p.ext==='zip' && choices.length && shell;
+ function next(){
+  if(img.onerror!==next)return;
+  const url=choices.shift();
+  if(url){
+   img.src=url;
    return;
   }
-  shell.classList.add('gone');
- };
- if(fallback && fallback!==url){
-  img.onerror=()=>{
-   img.onerror=markGone;
-   if(img.getAttribute('src')===url){img.src=fallback;return}
-   markGone();
-  };
- }else{
-  img.onerror=markGone;
+  if(retryAnimation){
+   retryAnimation=false;
+   choices.push(previewUrl(p)+'&r='+Date.now());
+   setTimeout(next,1200);
+   return;
+  }
+  img.onerror=null;
+  shell?.classList.add('gone');
  }
- img.src=url;
+ img.onerror=next;
+ next();
+}
+
+// The viewer can finish after a card was marked unavailable. Reuse its decoded
+// image, including for the current strip button, without another recovery job.
+function rememberPreview(p,url){
+ decodedPreviews.set(p,url);
+ for(const img of [previewImages.get(p),stripImages.get(p)]){
+  if(!img?.isConnected || img.naturalWidth)continue;
+  img.onerror=null;
+  img.closest('.card-media,button[data-i]')?.classList.remove('gone','checking');
+  img.src=url;
+ }
 }
 
 const restoredBadge='<span class="restored-tag" title="Restored · verified file" aria-label="Restored">R</span>';
@@ -2217,6 +2233,7 @@ async function loadViewerImage(img,p,unavailable){
   img.onerror=null;
   img.classList.remove('viewer-preview');
   img.src=pending.src;
+  rememberPreview(p,pending.src);
   if(img===vimg && kind==='original')recoveryOriginalReady(p);
   return;
  }
@@ -2695,13 +2712,9 @@ function buildStrip(){
   if(i===curIdx)button.setAttribute('aria-current','true');
   const img=document.createElement('img');
   img.loading='lazy';img.alt='';
-  if(p.thumb)img.src=imgUrl(p.thumb,p.id,'thumb');
-  /* STRIP-UNAVAILABLE: a post with no image at all still needs its slot here so
-     data-i keeps pointing at the right index in `posts`; it is marked instead of
-     shown, and the Hide unavailable filter removes it. */
-  if(!p.thumb && !p.original && !p.sample)button.classList.add('gone');
-  else img.onerror=()=>button.classList.add('gone');
   button.append(img);
+  stripImages.set(p,img);
+  loadPreview(img,p);
   fragment.append(button);
  });
  strip.append(fragment);
@@ -3476,7 +3489,11 @@ function initGifThumbs(){
    if(!anim){ gifObserver.unobserve(img); return; }
    img.dataset.gifLoaded='1';
    const pre=new Image();
-   pre.onload=()=>{ img.src=anim; };
+   pre.onload=()=>{
+    img.onerror=null;
+    img.closest('.card-media')?.classList.remove('gone','checking');
+    img.src=anim;
+   };
    pre.onerror=()=>{ img.dataset.gifLoaded=''; };
    pre.src=anim;
    gifObserver.unobserve(img);

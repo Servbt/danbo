@@ -107,6 +107,29 @@ class SourceMediaTest(unittest.TestCase):
         self.assertEqual(self.media("original", Range="bytes=-4")[2], GIF[-4:])
         self.assertEqual(self.media("original", Range="bytes=999-")[0], 416)
 
+    def test_cached_image_without_source_still_has_a_thumbnail(self):
+        self.con.execute("UPDATE posts SET md5=?,source=''", (DIGEST,))
+        mc.store(1, "original", DIGEST, "gif", GIF, "image/gif")
+        self.assertEqual(self.media("original")[2], GIF)
+        status, headers, body = self.media("thumb720")
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["Content-Type"].startswith("image/") and body)
+        self.fetch.assert_not_called()
+
+    def test_saved_image_without_a_preview_or_hash(self):
+        with fs.initialize() as archive:
+            (fs.ROOT / "1.gif").write_bytes(GIF)
+            archive.execute("INSERT INTO archive(uid,state,filename,size) VALUES('1','saved','1.gif',?)",
+                            (len(GIF),))
+        archive.close()
+        self.assertEqual(self.get("/img?id=1&c=original&u=saved")[2], GIF)
+        for kind in ("thumb720", "thumb"):
+            status, headers, body = self.get("/img?id=1&u=saved&c=" + kind)
+            self.assertEqual(status, 200)
+            self.assertTrue(headers["Content-Type"].startswith("image/") and body)
+        self.cdn.assert_not_called()
+        self.fetch.assert_not_called()
+
     def test_viewer_promotes_existing_job_without_duplicating_it(self):
         jobs = []
         with patch.object(app._workers, "submit", side_effect=jobs.append), \

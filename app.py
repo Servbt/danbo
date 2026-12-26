@@ -305,16 +305,16 @@ def source_file(pid, kind, url, fetch):
     """Resolve only the archived post's own media, never a caller-supplied source."""
     if kind not in ("original", "thumb720", "thumb"):
         return None
-    row = db().execute("SELECT md5,ext,size,source FROM posts WHERE id=?", (pid,)).fetchone()
+    row = db().execute("SELECT md5,ext,source FROM posts WHERE id=?", (pid,)).fetchone()
     if not row:
         return None
-    digest, ext, size, source = row
-    if (not digest or not source or ext == "zip" or ext not in FS.TYPES
+    digest, ext, source = row
+    if (not digest or ext == "zip" or ext not in FS.TYPES
             or url != S.urls(digest, ext, 0, 0)["thumb360" if kind == "thumb" else kind]):
         return None
     with _source_locks[pid % len(_source_locks)]:
         path = MC.local_path(pid, "original")
-        if not path and fetch:
+        if not path and fetch and source:
             with _source_slots:
                 if not S.recover_md5_lazy(db(), pid, source, cache=MC.store, expected=digest):
                     return None
@@ -323,26 +323,41 @@ def source_file(pid, kind, url, fetch):
             return None
         if kind == "original":
             return path, FS.TYPES[ext]
-        # A lost CDN thumbnail should not require transferring a video or large
-        # original to every grid. Both sizes can reuse this one preview.
-        preview = MC.local_path(pid, "thumb720")
-        if not preview:
-            try:
-                with _source_slots:
-                    result = subprocess.run(
-                        [FFMPEG, "-nostdin", "-v", "error", "-protocol_whitelist", "file",
-                         "-threads", "1", "-i", path, "-frames:v", "1",
-                         "-vf", "scale=720:720:force_original_aspect_ratio=decrease",
-                         "-threads", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
-                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12, check=True)
-                if MC.store(pid, "thumb720", digest, "jpg", result.stdout, "image/jpeg"):
-                    preview = MC.local_path(pid, "thumb720")
-            except (OSError, sqlite3.Error, subprocess.SubprocessError, ValueError):
-                pass
-        if preview:
-            return preview, "image/webp" if preview.endswith(".webp") else "image/jpeg"
-        if FS.TYPES[ext].startswith("image/") and size and size <= 2 * 1024 * 1024:
-            return path, FS.TYPES[ext]
+        return local_thumbnail(pid, path, digest)
+
+
+def saved_thumbnail(uid, path):
+    """Build a missing archive preview without changing the permanent files."""
+    stem = hashlib.sha256(("preview:" + str(path)).encode()).hexdigest()[:32]
+    with _source_locks[int(uid.removeprefix("r34")) % len(_source_locks)]:
+        return local_thumbnail(uid, path, stem)
+
+
+def local_thumbnail(pid, path, digest):
+    """Use the local original even when there is no source link or saved preview.
+    The caller holds the per-post lock so a grid and filmstrip share one encode.
+    """
+    ext = os.path.splitext(path)[1][1:].lower()
+    if ext not in FS.TYPES or ext == "zip":
+        return None
+    preview = MC.local_path(pid, "thumb720")
+    if not preview:
+        try:
+            with _source_slots:
+                result = subprocess.run(
+                    [FFMPEG, "-nostdin", "-v", "error", "-protocol_whitelist", "file",
+                     "-threads", "1", "-i", path, "-frames:v", "1",
+                     "-vf", "scale=720:720:force_original_aspect_ratio=decrease",
+                     "-threads", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12, check=True)
+            if MC.store(pid, "thumb720", digest, "jpg", result.stdout, "image/jpeg"):
+                preview = MC.local_path(pid, "thumb720")
+        except (OSError, sqlite3.Error, subprocess.SubprocessError, ValueError):
+            pass
+    if preview:
+        return preview, "image/webp" if preview.endswith(".webp") else "image/jpeg"
+    if FS.TYPES[ext].startswith("image/") and os.path.isfile(path) and os.path.getsize(path) <= 2 * 1024 * 1024:
+        return path, FS.TYPES[ext]
     return None
 
 
@@ -416,6 +431,7 @@ def post_payload(con, r, favs, big=False, follows=None, light=False, priority=Fa
         "restored": restored, "recovery_candidate": marked, "checking": checking,
         "tagcats": [cats.get(t, "general") for t in tags],
         "thumb": ur.get("thumb720" if big else "thumb360") or ur.get("thumb180") or "",
+        **({"thumb360": ur.get("thumb360") or ""} if big else {}),
         "thumb720": ur.get("thumb720") or "",
         "sample": ur.get("sample") or ur.get("thumb720") or "",
         "original": ur.get("original") or "",
@@ -1291,7 +1307,7 @@ class H(BaseHTTPRequestHandler):
             _url = p.get("u", [""])[0]
             _kind = p.get("c", [""])[0]
             _pid = p.get("id", [""])[0]
-            saved = FS.local(_pid, _kind)
+            saved = FS.local(_pid, _kind, make_thumbnail=saved_thumbnail)
             if saved:
                 path, mime = saved
                 if mime == "video/webm" and _kind == "sample":
@@ -1485,6 +1501,11 @@ class H(BaseHTTPRequestHandler):
         kind = kind or "thumb"
         if post_id:
             path = MC.local_path(post_id, kind)
+            if not path and kind == "thumb":
+                # Reuse a generated HD preview in the filmstrip.
+                generated = MC.local_path(post_id, "thumb720")
+                if generated and generated.endswith(".jpg"):
+                    return self._serve_local(post_id, "thumb720", rng)
             if not path and kind not in ("thumb", "thumb720"):
                 # Not cached under this kind. If this post is a preserved
                 # favourite, fall back to the best copy we hold — that is what

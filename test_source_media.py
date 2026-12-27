@@ -111,6 +111,16 @@ class SourceMediaTest(unittest.TestCase):
             upstream.assert_called_once()
         self.assertIsNone(mc.local_path(1,"original"))
 
+    def test_old_status_only_rows_use_direct_url_or_public_page_without_queue(self):
+        audit = self.record_audit(SOURCE,"available")
+        audit.execute("DELETE FROM routes")
+        with patch.object(app,"enqueue_source") as queue, patch("urllib.request.build_opener") as opener:
+            self.assertEqual(json.loads(self.get("/api/post?id=1")[2])["original"],"audit")
+            self.con.execute("UPDATE posts SET source='https://misskey.io/notes/example'")
+            self.assertEqual(json.loads(self.get("/api/post?id=1")[2])["original"],"public-preview")
+            queue.assert_not_called()
+            opener.assert_not_called()
+
     def test_checked_preview_is_not_promoted_to_original(self):
         self.record_audit("https://fantia.jp/posts/123","preview_only",
                           "https://c.fantia.jp/uploads/post/file/123/cover.gif")

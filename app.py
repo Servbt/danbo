@@ -424,6 +424,11 @@ def audit_result(pid, source, ext, w, h, size):
                 return None
         except ValueError:
             return None
+    # The first run recorded only status. Rebuild direct file URLs from the
+    # current catalog without an API call, using the same rules as the probe.
+    if (not url and status == "available" and not crawl.direct_image(source)
+            and source.startswith(crawl._MEDIA_PREFIXES)):
+        url = next(crawl._source_urls(source, crawl._format(ext)), None)
     return status, url, poster
 
 
@@ -446,7 +451,7 @@ def audit_rendition(pid, source, ext, w, h, size):
         if not preview and (crawl.attachment_ref(source) or ".fanbox.cc/" in source):
             return dict(audit_status=status, public_preview=True, source_copy=source_host(source),
                         original="source-copy", thumb360="source-copy", thumb720="source-copy")
-        if preview and crawl.public_page(source):
+        if crawl.public_page(source):
             return dict(audit_status=status, public_preview=True, original="public-preview",
                         thumb360="public-preview", thumb720="public-preview")
         return None

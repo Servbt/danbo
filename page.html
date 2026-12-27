@@ -1052,7 +1052,7 @@ function previewUrl(p){
     still generate a thumbnail from its source zip. Ask anyway with an empty u=
     rather than giving up here -- the strip already does this, which is why the
     same post shows a thumbnail in the carousel but not in the grid. */
- if(p.id&&(p.ext==='zip'||p.ext==='webm'||p.ext==='mp4'))return imgUrl('',p.id,'thumb');
+ if(!p.audit_status&&p.id&&(p.ext==='zip'||p.ext==='webm'||p.ext==='mp4'))return imgUrl('',p.id,'thumb');
  return '';
 }
 
@@ -2274,7 +2274,7 @@ function setStage(p){
     .webm at the sample path — the original is a zip of frames. Treating it as a
     video is what makes it play instead of showing a still. */
  const ugoira=ext==='zip';
- const video=ext==='mp4'||ext==='webm'||ugoira;
+ const video=p.audit_status!=='preview_only'&&(ext==='mp4'||ext==='webm'||ugoira);
  const url=ugoira?p.sample:(p.original||p.sample||p.thumb720||p.thumb);
  const key=JSON.stringify([p.id,url,video,!!p.checking]);
  if(stage.dataset.media===key)return;
@@ -2345,6 +2345,26 @@ function checkRecovery(p,failed=false){
   box.replaceChildren();
  }
  if(isRemotePost(p)||!/^\d+$/.test(String(p.id)))return;
+ if(p.audit_status && (failed || postUnavailable(p))){
+  recoveryCheck=null;
+  box.textContent=failed?'The saved source link failed to load. ':
+   p.audit_status==='missing'?'The last source check found no file. ':
+   'The source was temporarily unavailable at the last check. ';
+  const retry=document.createElement('button');
+  retry.textContent='Check again';
+  retry.onclick=async()=>{
+   retry.disabled=true;
+   const full=await api('/api/post?id='+p.id+'&retry=1',10000);
+   if(viewerPost!==p)return;
+   if(!full?.id){retry.disabled=false;return}
+   for(const key of ['audit_status','public_preview','source_copy','x_source'])delete p[key];
+   Object.assign(p,full,{__full:full});
+   refreshPreview(p);
+   renderView(p);
+  };
+  box.append(retry);
+  return;
+ }
  if(p.public_preview){
   recoveryCheck=null;
   box.textContent=failed?'The source media could not be loaded.':

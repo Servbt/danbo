@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.client import HTTPException
 from contextlib import closing
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -38,6 +39,7 @@ PORT = int(os.environ.get("DANBO_PORT", "8790"))
 UA = "danbo-local-index/1.0"
 
 _local = threading.local()
+AUDIT_DB = Path.home() / ".local/state/danbo-source-audit/results.db"
 
 CATNAME = {0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "meta"}
 
@@ -89,6 +91,10 @@ def db():
 
 def close_db():
     """Release the request's connection before an HTTP keep-alive wait."""
+    audit = getattr(_local, "audit", None)
+    if audit is not None:
+        del _local.audit
+        audit.close()
     c = getattr(_local, "c", None)
     if c is not None:
         del _local.c
@@ -388,6 +394,75 @@ def source_rendition(source, ext, w, h, *, cached_only=True):
             "thumb360": "x-source" if poster else "", "thumb720": "x-source" if poster else ""}
 
 
+def audit_result(pid, source, ext, w, h, size):
+    """One read-only connection per HTTP request. Never wait on the worker."""
+    try:
+        if not hasattr(_local, "audit"):
+            _local.audit = sqlite3.connect(AUDIT_DB.as_uri()+"?mode=ro", uri=True, timeout=0)
+        row = _local.audit.execute(
+            "SELECT status,checked_at,source_key,url,poster FROM results LEFT JOIN routes USING(id) "
+            "WHERE id=? AND checked_at IS NOT NULL", (pid,)).fetchone()
+    except sqlite3.Error:
+        return None
+    if not row:
+        return None
+    status, checked, key, url, poster = row
+    ttl = {"available": 7*86400, "preview_only": 86400, "missing": 86400,
+           "temporary": 900, "blocked": 900}.get(status, 0)
+    if not ttl or not 0 <= time.time()-checked < ttl:
+        return None
+    if key is not None and key != crawl.audit_key(source, ext, w, h, size):
+        return None
+    if key is None and status not in ("available", "preview_only"):
+        return None
+    for link in (url, poster):
+        if not link:
+            continue
+        try:
+            parts = urllib.parse.urlsplit(link)
+            if parts.scheme != "https" or parts.netloc not in crawl._MEDIA_HOSTS:
+                return None
+        except ValueError:
+            return None
+    return status, url, poster
+
+
+def audit_rendition(pid, source, ext, w, h, size):
+    result = audit_result(pid, source, ext, w, h, size)
+    if not result:
+        return None
+    status, url, poster = result
+    if status in ("missing", "temporary", "blocked"):
+        return {"audit_status": status}
+    preview = status == "preview_only"
+    if not url:
+        # Direct files and results collected before the worker saved routes.
+        direct = source_rendition(source, ext, w, h)
+        if direct:
+            return dict(direct, audit_status=status)
+        if not preview and crawl._X_STATUS.match(source):
+            return dict(audit_status=status, x_source=f"/img?u=x-source&id={pid}&c=original",
+                        original="x-source", thumb360="x-source", thumb720="x-source")
+        if not preview and (crawl.attachment_ref(source) or ".fanbox.cc/" in source):
+            return dict(audit_status=status, public_preview=True, source_copy=source_host(source),
+                        original="source-copy", thumb360="source-copy", thumb720="source-copy")
+        if preview and crawl.public_page(source):
+            return dict(audit_status=status, public_preview=True, original="public-preview",
+                        thumb360="public-preview", thumb720="public-preview")
+        return None
+    thumb = "audit" if poster or preview or ext not in ("mp4","webm") else ""
+    if not thumb and ".fanbox.cc/" in source:
+        thumb = "public-preview"
+    data = dict(audit_status=status, original="audit", thumb360=thumb, thumb720=thumb)
+    if crawl._X_STATUS.match(source) and not preview:
+        return dict(data, x_source=url)
+    data["public_preview"] = True
+    if not preview:
+        ref = crawl.attachment_ref(source)
+        data["source_copy"] = ref[0] if ref else source_host(source)
+    return data
+
+
 def _check_source(viewer=False):
     with _grid_ready:
         while True:
@@ -442,7 +517,7 @@ def enqueue_source(pid, source, priority=False):
     return True
 
 
-def post_payload(con, r, favs, big=False, follows=None, light=False, priority=False):
+def post_payload(con, r, favs, big=False, follows=None, light=False, priority=False, retry=False):
     """One post's full payload, including per-tag categories and all URLs."""
     md5 = r[2]
     saved = not md5 and FS.local(str(r[0]), "original")
@@ -453,9 +528,13 @@ def post_payload(con, r, favs, big=False, follows=None, light=False, priority=Fa
     if not saved and not md5 and not ugoira and crawl.supported_source(source):
         # Another post from this tweet can have a matching original. Try that
         # exact attachment first even if the status metadata is already cached.
-        if S.source_failed(r[0], r[10]):
+        if not retry:
+            ur = audit_rendition(r[0], source, r[3], r[5], r[6], r[4]) or {}
+        if not ur and not retry and S.source_failed(r[0], r[10]):
             ur = source_rendition(source, r[3], r[5], r[6])
         if not ur:
+            if retry:
+                S._MD5_RETRY.pop((r[0], r[10], None), None)
             checking = enqueue_source(r[0], r[10], priority)
     marked = S.is_md5_restored(con, r[0])
     restored = recovery.badge(con, r[0], md5, r[3], r[4], r[5], r[6], marked, r[0] in favs)
@@ -484,6 +563,7 @@ def post_payload(con, r, favs, big=False, follows=None, light=False, priority=Fa
         # give the UI the artwork page instead so the link is worth clicking.
         "source_page": pixiv_artwork_url(r[10] or ""),
         **({"x_source": ur["x_source"]} if "x_source" in ur else {}),
+        **({"audit_status": ur["audit_status"]} if "audit_status" in ur else {}),
         **({"public_source": True} if crawl.public_page(source) or crawl.attachment_ref(source)
            or crawl.direct_image(source) or crawl.public_preview(source, cached_only=True) else {}),
         **({"source_copy": ur["source_copy"]} if ur.get("source_copy") else {}),
@@ -721,8 +801,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(STATS))
 
         if u.path == "/api/source-audit":
-            from pathlib import Path
-            path = Path.home() / ".local/state/danbo-source-audit/results.db"
+            path = AUDIT_DB
             try:
                 with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=1)) as audit:
                     audit.row_factory = sqlite3.Row
@@ -1079,7 +1158,7 @@ class H(BaseHTTPRequestHandler):
                 if not r:
                     return self._send(404, json.dumps({"error": "not found"}))
                 payload = post_payload(con, r, fav_ids(con), big=True,
-                                       follows=follow_set(con), priority=True)
+                                       follows=follow_set(con), priority=True, retry=p.get("retry")==["1"])
                 # Viewing is what triggers cache-on-view and the history entry.
                 MC.record_view(pid, payload)
                 return self._send(200, json.dumps(payload))
@@ -1394,7 +1473,7 @@ class H(BaseHTTPRequestHandler):
             _url = p.get("u", [""])[0]
             _kind = p.get("c", [""])[0]
             _pid = p.get("id", [""])[0]
-            if _url in ("x-source", "public-preview", "source-copy"):
+            if _url in ("x-source", "public-preview", "source-copy", "audit"):
                 return self._source_media(_pid, _kind, self.headers.get("Range"), _url)
             saved = FS.local(_pid, _kind, make_thumbnail=saved_thumbnail)
             if saved:
@@ -1582,7 +1661,7 @@ class H(BaseHTTPRequestHandler):
         # or original cache entries for a possibly re-encoded source.
         if kind not in ("thumb", "thumb720", "original") or not re.fullmatch("[0-9]{1,16}", pid):
             return self._send(400, b"", "text/plain")
-        row = db().execute("SELECT source,ext,w,h FROM posts WHERE id=?", (pid,)).fetchone()
+        row = db().execute("SELECT source,ext,w,h,size FROM posts WHERE id=?", (pid,)).fetchone()
         if not row or not row[0]:
             return self._send(404, b"", "text/plain")
         if marker == "public-preview" or (marker == "source-copy" and row[1] == "mp4" and kind != "original"):
@@ -1591,9 +1670,24 @@ class H(BaseHTTPRequestHandler):
             if not preview:
                 return self._send(404, b"", "text/plain")
             return self._public_image(preview)
-        if marker == "source-copy":
+        if marker == "audit":
+            result = audit_result(pid, *row)
+            if not result or not result[1]:
+                return self._send(404, b"", "text/plain")
+            status, url, poster = result
+            video = status == "available" and row[1] in ("mp4","webm")
+            if kind != "original":
+                if video and not poster:
+                    return self._send(404, b"", "text/plain")
+                url = poster or url
+                video = False
+            if not video:
+                if status == "preview_only" and urllib.parse.urlsplit(url).netloc in crawl._PUBLIC_HOSTS:
+                    return self._public_image(url)
+                return self._public_image(url, source_copy=True, compact=kind != "original", audited=True)
+        elif marker == "source-copy":
             with _source_slots:
-                copy = crawl.source_copy(*row)
+                copy = crawl.source_copy(*row[:4])
             if not copy:
                 return self._send(404, b"", "text/plain")
             url = copy[1]
@@ -1602,7 +1696,7 @@ class H(BaseHTTPRequestHandler):
             video = True
         else:
             with _source_slots:
-                media = crawl.x_display(*row)
+                media = crawl.x_display(*row[:4])
             url = media[0 if kind == "original" else 1] if media else None
             if not url:
                 return self._send(404, b"", "text/plain")
@@ -1615,7 +1709,7 @@ class H(BaseHTTPRequestHandler):
             with urllib.request.build_opener(crawl._NoRedirect()).open(req, timeout=15) as r:
                 mime = r.headers.get("Content-Type", "").split(";")[0].lower()
                 length = int(r.headers.get("Content-Length", -1))
-                allowed = ("video/mp4",) if video else (
+                allowed = ("video/mp4", "video/webm") if video else (
                     "image/jpeg", "image/png", "image/webp", "image/gif")
                 if r.status not in (200, 206) or mime not in allowed or length <= 0:
                     return self._send(502, b"", "text/plain")
@@ -1638,11 +1732,12 @@ class H(BaseHTTPRequestHandler):
         except (OSError, HTTPException, ValueError):
             return self._send(502, b"", "text/plain")
 
-    def _public_image(self, url, source_copy=False, compact=False):
+    def _public_image(self, url, source_copy=False, compact=False, audited=False):
         # Display copies have their own cache key. They must never satisfy a
         # favorite archive check, even when the post and preview sizes agree.
         host = urllib.parse.urlsplit(url).netloc
-        if host not in (crawl._COPY_HOSTS if source_copy else crawl._PUBLIC_HOSTS):
+        allowed = crawl._MEDIA_HOSTS if audited else (crawl._COPY_HOSTS if source_copy else crawl._PUBLIC_HOSTS)
+        if host not in allowed:
             return self._send(404, b"", "text/plain")
         stem = crawl.preview_stem(url)
         key = "preview-" + stem

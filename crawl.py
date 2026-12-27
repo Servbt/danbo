@@ -589,6 +589,10 @@ def preview_stem(url):
     return hashlib.sha256(("public:" + url).encode()).hexdigest()[:32]
 
 
+def audit_key(source, ext, w, h, size):
+    return hashlib.sha256(json.dumps([(source or "").strip(), ext, w, h, size]).encode()).digest()
+
+
 def _download_source_bytes(url, size, ext, *, copy_cache=None):
     parts = urllib.parse.urlsplit(url)
     if (parts.scheme != "https" or parts.netloc not in _MEDIA_HOSTS

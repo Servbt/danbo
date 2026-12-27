@@ -50,7 +50,7 @@ class SourceMediaTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         home = Path(tmp.name).resolve()
         db = home / "test.db"
-        self.enterContext(patch.multiple(app, DB=str(db), TOKEN="test"))
+        self.enterContext(patch.multiple(app, DB=str(db), TOKEN="test", AUDIT_DB=home/"audit.db"))
         self.enterContext(patch.multiple(mc, DB=str(db), MEDIA=str(home/"media")))
         self.enterContext(patch.multiple(fs, ROOT=home/"archive", INDEX=home/"archive.db", DB=db))
         self.enterContext(patch.object(search, "_MD5_RETRY", {}))
@@ -81,6 +81,58 @@ class SourceMediaTest(unittest.TestCase):
     def media(self, kind, **headers):
         return self.get("/img?" + urllib.parse.urlencode(
             dict(id=1, u=URLS[kind], c=kind)), **headers)
+
+    def record_audit(self, src, status, url=None, age=0):
+        self.con.execute("UPDATE posts SET source=?", (src,))
+        audit = sqlite3.connect(app.AUDIT_DB,isolation_level=None)
+        self.addCleanup(audit.close)
+        audit.executescript("CREATE TABLE results(id INTEGER PRIMARY KEY,status,checked_at);"
+                            "CREATE TABLE routes(id INTEGER PRIMARY KEY,source_key,url,poster);")
+        audit.execute("INSERT INTO results VALUES(1,?,?)",(status,int(time.time())-age))
+        audit.execute("INSERT INTO routes VALUES(1,?,?,NULL)",
+                      (crawl.audit_key(src,"gif",1,1,len(GIF)),url))
+        return audit
+
+    def test_checked_source_bypasses_queue_and_page_lookup(self):
+        url = "https://downloads.fanbox.cc/images/post/123/example.gif"
+        self.record_audit("https://artist.fanbox.cc/posts/123","available",url)
+        with patch.object(app,"enqueue_source") as queue, patch("urllib.request.build_opener") as opener:
+            post = json.loads(self.get("/api/post?id=1")[2])
+            self.assertEqual(post["original"],"audit")
+            self.assertFalse(post["checking"] or post["restored"])
+            queue.assert_not_called()
+            upstream = opener.return_value.open
+            upstream.assert_not_called()
+            upstream.return_value = public_response(GIF,"image/gif")
+            self.assertEqual(self.get("/img?id=1&u=audit&c=original")[2],GIF)
+            self.assertEqual(upstream.call_args.args[0].full_url,url)
+            self.con.execute("UPDATE posts SET source='https://artist.fanbox.cc/posts/999'")
+            self.assertEqual(self.get("/img?id=1&u=audit&c=original")[0],404)
+            upstream.assert_called_once()
+        self.assertIsNone(mc.local_path(1,"original"))
+
+    def test_checked_preview_is_not_promoted_to_original(self):
+        self.record_audit("https://fantia.jp/posts/123","preview_only",
+                          "https://c.fantia.jp/uploads/post/file/123/cover.gif")
+        post = json.loads(self.get("/api/post?id=1")[2])
+        self.assertTrue(post["public_preview"])
+        self.assertFalse(post["checking"] or post.get("source_copy"))
+
+    def test_audit_negative_retry_and_expiry(self):
+        audit = self.record_audit(SOURCE,"missing")
+        with patch.object(app,"enqueue_source",return_value=True) as queue:
+            post = json.loads(self.get("/api/post?id=1")[2])
+            self.assertEqual(post["audit_status"],"missing")
+            self.assertFalse(post["checking"] or post["original"])
+            queue.assert_not_called()
+            self.assertTrue(json.loads(self.get("/api/post?id=1&retry=1")[2])["checking"])
+            audit.execute("UPDATE results SET status='temporary',checked_at=checked_at-901")
+            self.assertTrue(json.loads(self.get("/api/post?id=1")[2])["checking"])
+            audit.execute("UPDATE results SET status='missing',checked_at=checked_at-86400")
+            self.assertTrue(json.loads(self.get("/api/post?id=1")[2])["checking"])
+            self.con.execute("UPDATE posts SET md5=?", (DIGEST,))
+            self.assertEqual(json.loads(self.get("/api/post?id=1")[2])["original"],URLS["original"])
+            self.assertEqual(queue.call_count,3)
 
     def test_lazy_download_is_kept_for_viewer_and_grid(self):
         gate = threading.Event()

@@ -88,6 +88,7 @@ def probe(url, preview):
                     mime not in (crawl._MEDIA_TYPES[kind], "application/octet-stream")
                     or (preview and kind not in ("jpg","png","gif","webp"))):
                 return "unresolved", res.status
+            _local.url = url
             return ("preview_only" if preview else "available"), res.status
     except urllib.error.HTTPError as exc:
         exc.close()
@@ -132,6 +133,7 @@ def check(row):
             media = crawl.x_display(source, ext, w, h)
             if not media:
                 return failure(_local.error)
+            _local.poster = media[1]
             result = probe(media[0], False)
             if result[0] == "missing" and media[1]:
                 return probe(media[1], True)
@@ -145,6 +147,18 @@ def check(row):
         return "temporary", None
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
         return "unresolved", None
+
+
+def check_with_route(row):
+    _local.url = _local.poster = None
+    status, code = check(row)
+    url = _local.url
+    # Direct files are already in the catalog. Keep only the resolved pointer
+    # for indirect links, never response bodies or request headers.
+    if crawl.direct_image(row[0].strip()):
+        url = None
+    poster = _local.poster if url and status == "available" else None
+    return status, code, crawl.audit_key(*row), url, poster
 
 
 def readonly(path):
@@ -200,6 +214,7 @@ def run(path):
                 checked_at INTEGER,http_code INTEGER,attempts INTEGER DEFAULT 0,next_try INTEGER DEFAULT 0);
             CREATE INDEX IF NOT EXISTS queue ON results(next_try,id DESC);
             CREATE INDEX IF NOT EXISTS counts ON results(status);
+            CREATE TABLE IF NOT EXISTS routes(id INTEGER PRIMARY KEY,source_key BLOB,url TEXT,poster TEXT);
         """)
         if not out.execute("SELECT 1 FROM progress").fetchone():
             with out:
@@ -223,7 +238,7 @@ def run(path):
                             with out:
                                 out.execute("UPDATE results SET status='skipped',next_try=NULL WHERE id=?", (pid,))
                             continue
-                        pending[probes.submit(check, row)] = pid
+                        pending[probes.submit(check_with_route, row)] = pid
                         if len(pending) == 3:
                             break
                 if not pending:
@@ -240,7 +255,9 @@ def run(path):
                 done, _ = wait(pending, return_when=FIRST_COMPLETED)
                 with out:
                     for task in done:
-                        status, code = task.result()
+                        status, code, key, url, poster = task.result()
+                        out.execute("INSERT OR REPLACE INTO routes VALUES(?,?,?,?)",
+                                    (pending[task], key, url, poster))
                         now = int(time.time())
                         out.execute("""UPDATE results SET status=?,http_code=?,checked_at=?,
                             next_try=CASE WHEN ?='temporary' AND attempts<2 THEN ?+900*(attempts+1) END,

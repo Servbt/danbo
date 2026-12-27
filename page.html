@@ -481,8 +481,13 @@ body.fs-open{overflow:hidden}
  #spin:before{animation:none;border-top-color:var(--acc)}
 }
 #top{position:fixed;right:var(--gutter);bottom:calc(var(--nav) + 14px + env(safe-area-inset-bottom));
-background:var(--fg);color:var(--card);border:0;width:44px;height:44px;
-border-radius:50%;font-size:18px;cursor:pointer;display:none;z-index:15}
+background:var(--fg);color:var(--card);border:0;width:54px;height:54px;
+border-radius:50%;font-size:23px;cursor:pointer;display:none;z-index:15}
+/* TOP-BUTTON-TAP: 44px was the minimum comfortable touch target; 54px is easier
+   to hit one-handed while scrolling. */
+@media (max-width:760px){
+ #top{width:58px;height:58px;font-size:25px}
+}
 
 /* Artist links in the media inspector */
 .xsec{width:100%;padding-top:15px;margin-top:7px;border-top:1px solid var(--v-line)}

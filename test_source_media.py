@@ -141,6 +141,47 @@ class SourceMediaTest(unittest.TestCase):
                 job()
             self.assertEqual([call.args[1] for call in recover.call_args_list], [2, 1])
 
+    def test_reencoded_x_video_is_display_only_with_poster_and_seeking(self):
+        src = "https://twitter.com/example/status/123"
+        video = "https://video.twimg.com/ext_tw_video/123/vid/1280x720/file.mp4"
+        poster = "https://pbs.twimg.com/ext_tw_video_thumb/123/img/thumb.jpg"
+        self.con.execute("UPDATE posts SET source=?,ext='mp4',w=1280,h=720,size=3615683", (src,))
+        self.fetch.return_value = None  # CDN length differs from the archived file.
+        self.enterContext(patch.object(crawl, "_x_cache", {}))
+        def response(data, status, headers):
+            r = io.BytesIO(data)
+            r.status = status
+            r.headers = dict(headers, **{"Content-Length":str(len(data))})
+            return r
+        payload = {"tweetID":"123", "media_extended":[dict(url=video, thumbnail_url=poster)]}
+        with patch("urllib.request.build_opener") as opener:
+            upstream = opener.return_value.open
+            upstream.side_effect = [
+                urllib.error.HTTPError("fixture",404,"gone",{},None),
+                response(json.dumps(payload).encode(),200,{}),
+                response(b"poster",200,{"Content-Type":"image/jpeg"}),
+                response(b"ftyp",206,{"Content-Type":"video/mp4","Content-Range":"bytes 4-7/3604604"})]
+            self.assertTrue(json.loads(self.get("/api/post?id=1")[2])["checking"])
+            for _ in range(100):
+                update = json.loads(self.get("/api/grid-updates?ids=1")[2])
+                if not update["pending"]:
+                    break
+                time.sleep(.01)
+            self.assertEqual(update["posts"][0]["x_source"], video)
+            self.assertEqual(json.loads(self.get("/api/x-source?id=1")[2])["original"], "x-source")
+            post = json.loads(self.get("/api/post?id=1")[2])
+            self.assertFalse(post["checking"] or post["restored"])
+            self.assertEqual(self.get("/img?id=1&u=x-source&c=thumb720")[2], b"poster")
+            self.assertEqual(upstream.call_args.args[0].full_url, poster)
+            code, headers, data = self.get("/img?id=1&u=x-source&c=original",Range="bytes=4-7")
+            self.assertEqual((code,headers["Content-Range"],data),(206,"bytes 4-7/3604604",b"ftyp"))
+            self.assertEqual(upstream.call_args.args[0].full_url,video)
+            self.assertEqual(upstream.call_args.args[0].get_header("Range"),"bytes=4-7")
+        self.assertEqual(self.con.execute("SELECT md5,size FROM posts").fetchone(),(None,3615683))
+        self.assertFalse(search.is_md5_restored(self.con,1))
+        self.assertIsNone(mc.local_path(1,"original"))
+        self.cdn.assert_not_called()
+
     def test_known_digest_rejects_different_same_size_file_and_does_not_cache_error(self):
         self.con.execute("UPDATE posts SET md5=?", (DIGEST,))
         self.fetch.return_value = GIF.replace(b"89a", b"87a")
@@ -199,6 +240,22 @@ class SourceMediaTest(unittest.TestCase):
 
 
 class AttachmentsTest(unittest.TestCase):
+    def test_display_copy_requires_unambiguous_attachment_and_safe_hosts(self):
+        src = "https://x.com/example/status/123"
+        a = "https://pbs.twimg.com/media/a.jpg"
+        b = "https://pbs.twimg.com/media/b.jpg"
+        items = [(a,"",320,240),(b,"",640,480)]
+        with patch.object(crawl, "_x_attachments",return_value=items):
+            self.assertIsNone(crawl.x_display(src,"jpg",20,20))
+            self.assertEqual(crawl.x_display(src,"jpg",640,480),(b+"?name=orig",b+"?name=small"))
+            self.assertEqual(crawl.x_display(src+"/photo/1","jpg",640,480)[0],a+"?name=orig")
+            items[0] = (a,"",640,480)
+            self.assertIsNone(crawl.x_display(src,"jpg",640,480))
+            items[:] = [("https://video.twimg.com.example.org/a.mp4",a,10,10)]
+            self.assertIsNone(crawl.x_display(src,"mp4",10,10))
+            items[:] = [("https://video.twimg.com/a.mp4","https://example.org/image.jpg",10,10)]
+            self.assertEqual(crawl.x_display(src,"mp4",10,10)[1],"")
+
     def test_x_index_and_original_size(self):
         urls = ("https://pbs.twimg.com/media/first.jpg", "https://pbs.twimg.com/media/second?format=jpg&name=small")
         with patch.object(crawl, "_x_items", return_value=urls):

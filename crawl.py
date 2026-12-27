@@ -152,42 +152,90 @@ def supported_source(source):
     return source.startswith(_MEDIA_PREFIXES) or bool(_X_STATUS.match(source))
 
 
-def _x_items(m):
-    """Share successful status lookups across posts from the same tweet."""
+def _x_attachments(m, cached_only=False):
+    """Keep attachment order, dimensions and posters, but never cache tweet text."""
     key = m["id"]
     with _x_lock:
         hit = _x_cache.get(key)
-        if hit and time.monotonic() - hit[0] < 300:
+        if hit and time.monotonic() - hit[0] < 3600:
             return hit[1]
+    if cached_only:
+        return ()
     user = "i" if m["user"] == "i/web" else m["user"]
-    api = "https://api.fxtwitter.com/%s/status/%s" % (user, key)
-    req = urllib.request.Request(api, headers={"User-Agent": UA,
-                                               "Accept": "application/json"})
-    # FXTWITTER-FLAKY: the same id returns 404 and then 200 on the next attempt,
-    # so a single 404 is not evidence the tweet is gone. Retry before believing
-    # it; only a run of failures means the tweet is actually unavailable.
-    for attempt in range(2):
+    # A public status may return NOT_FOUND on one embed service while its
+    # media still works. Both services are only used to discover CDN URLs.
+    for host in ("api.fxtwitter.com", "api.vxtwitter.com"):
+        req = urllib.request.Request(f"https://{host}/{user}/status/{key}",
+                                     headers={"User-Agent": UA, "Accept": "application/json"})
         try:
             with urllib.request.build_opener(_NoRedirect()).open(req, timeout=5) as r:
-                if r.status == 200:
-                    payload = json.loads(r.read(1 << 20).decode("utf-8", "replace"))
-                    if payload.get("code") == 200:
-                        media = (payload.get("tweet") or {}).get("media") or {}
-                        items = tuple(item.get("url") or "" for item in (media.get("all") or [])[:4])
-                        if items:
-                            with _x_lock:
-                                _x_cache[key] = time.monotonic(), items
-                                if len(_x_cache) > 256:
-                                    _x_cache.popitem(last=False)
-                        return items
-        except urllib.error.HTTPError as e:
-            if e.code == 429:
-                break
-        except Exception:
-            pass
-        if not attempt:
-            time.sleep(.25)
+                if r.status != 200:
+                    continue
+                payload = json.loads(r.read(1 << 20))
+            if host == "api.fxtwitter.com":
+                tweet = payload.get("tweet") or {}
+                if payload.get("code") != 200 or str(tweet.get("id", key)) != key:
+                    continue
+                media = (tweet.get("media") or {}).get("all")
+            else:
+                if str(payload.get("tweetID")) != key:
+                    continue
+                media = payload.get("media_extended")
+            items = []
+            for item in (media or [])[:4]:
+                size = item.get("size") or {}
+                items.append((item.get("url") or "", item.get("thumbnail_url") or "",
+                              item.get("width") or size.get("width"),
+                              item.get("height") or size.get("height")))
+            if items:
+                with _x_lock:
+                    _x_cache[key] = time.monotonic(), tuple(items)
+                    if len(_x_cache) > 512:
+                        _x_cache.popitem(last=False)
+                return tuple(items)
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
     return ()
+
+
+def _x_items(m):
+    return tuple(item[0] for item in _x_attachments(m))
+
+
+def x_display(source, ext, w, h, *, cached_only=False):
+    """A public rendition for display only. Never guess between similar images."""
+    m = _X_STATUS.match(source.strip())
+    if not m:
+        return None
+    items = _x_attachments(m, cached_only)
+    if m["index"]:
+        i = int(m["index"]) - 1
+        items = items[i:i+1]
+    video = ext in ("mp4", "webm")
+    candidates = []
+    for url, poster, width, height in items:
+        if not isinstance(url, str):
+            continue
+        if video:
+            if not url.startswith("https://video.twimg.com/") or _media_ext(urllib.parse.urlsplit(url)) != "mp4":
+                continue
+            if not isinstance(poster, str) or not poster.startswith("https://pbs.twimg.com/"):
+                poster = ""
+        else:
+            if not url.startswith("https://pbs.twimg.com/media/"):
+                continue
+            parts = urllib.parse.urlsplit(url)
+            fmt = _media_ext(parts)
+            if fmt not in ("jpg", "png", "webp", "gif"):
+                continue
+            url = next(_source_urls(url, fmt))
+            poster = url.replace("name=orig", "name=small")
+        candidates.append((url, poster, width, height))
+    if len(candidates) > 1:
+        candidates = [c for c in candidates if w and h and c[2:] == (w, h)]
+    if len(candidates) == 1:
+        return candidates[0][:2]
+    return None
 
 
 def _media_ext(parts):

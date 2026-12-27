@@ -903,7 +903,7 @@ async function updateMissing(items,active){
    if(!p.checking)continue;
    const row=valid && data.posts.find(it=>it.id===p.id);
    if(!row && valid && data.pending.includes(p.id))continue;
-   if(row)Object.assign(p,row,{thumb:row.thumb360,recovery_candidate:true});
+   if(row)Object.assign(p,row,{thumb:row.thumb360,recovery_candidate:!row.x_source});
    p.checking=false;
    refreshPreview(p);
    if(viewerPost===p){recoveryCheck=null;renderView(p)}
@@ -2301,6 +2301,15 @@ function setStage(p){
 // A viewer can render twice while the full post loads. Share the lookup
 // for this opening only, and discard late replies after paging or closing.
 let recoveryCheck=null;
+async function tryXFile(request){
+ const p=request.post;
+ request.triedX=true;
+ const row=await api('/api/x-source?id='+p.id,12000);
+ if(recoveryCheck!==request || viewerPost!==p || !row?.x_source)return;
+ Object.assign(p,row,{thumb:row.thumb360,checking:false,restored:false,recovery_candidate:false});
+ refreshPreview(p);
+ renderView(p);
+}
 function checkRecovery(p,failed=false){
  if(!p || viewerPost!==p)return;
  const box=$('vrecovery');
@@ -2310,6 +2319,12 @@ function checkRecovery(p,failed=false){
   box.replaceChildren();
  }
  if(isRemotePost(p)||!/^\d+$/.test(String(p.id)))return;
+ if(p.x_source){
+  recoveryCheck=null;
+  box.textContent=failed?'The X copy failed to load. Try the X source file link.':
+   'Showing the X copy. It may differ from the archived file.';
+  return;
+ }
  const noSource=typeof p.source==='string'&&!p.source.trim();
  if(!recoveryCheck && !failed && !postUnavailable(p) && !noSource &&
     !p.recovery_candidate && !p.restored && !p.fav && !favSet.has(p.id))return;
@@ -2318,6 +2333,10 @@ function checkRecovery(p,failed=false){
   fetchRecovery(recoveryCheck);
  }
  if(failed)recoveryCheck.failed=true;
+ if((recoveryCheck.failed || postUnavailable(p)) && !recoveryCheck.triedX &&
+    /^(?:(?:mobile|www)\.)?(?:twitter|x|fxtwitter|vxtwitter)\.com$/i.test(p.source_host||'')){
+  tryXFile(recoveryCheck);
+ }
  if('data' in recoveryCheck)showRecovery(recoveryCheck);
 }
 
@@ -2477,7 +2496,7 @@ function renderView(p=posts[curIdx]){
  const facts=[];
  if(ext)facts.push(['File type',ext.toUpperCase()]);
  if(p.w&&p.h)facts.push(['Dimensions',p.w+' × '+p.h]);
- if(p.size>0){
+ if(p.size>0 && !p.x_source){
   const mb=p.size/(1024*1024);
   facts.push(['File size',mb>=1?mb.toFixed(1)+' MiB':Math.ceil(p.size/1024)+' KiB']);
  }
@@ -2559,7 +2578,8 @@ vtags.querySelectorAll('.tag').forEach(b=>{
   ? `<a href="${esc(_srcHref)}" target="_blank" rel="noopener noreferrer">${esc(_srcLabel)} ↗</a>`
   : p.source_host?`<span class="srchost">${esc(p.source_host)}</span>`:'';
  vlinks.innerHTML=(p.page?`<a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer">${source} post ↗</a>`:'')+
-  (p.original?`<a href="${esc(imgUrl(p.original,p.id,'original'))}" target="_blank" rel="noopener noreferrer">Original file ↗</a>`:'')+
+  (p.x_source?`<a href="${esc(p.x_source)}" target="_blank" rel="noopener noreferrer">X source file ↗</a>`:
+   p.original?`<a href="${esc(imgUrl(p.original,p.id,'original'))}" target="_blank" rel="noopener noreferrer">Original file ↗</a>`:'')+
   (!remote?srcLink:'')+elsewhereLinks(tg,cats);
  wireElsewhere();
  if(changed)buildStrip();

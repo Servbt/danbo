@@ -542,6 +542,10 @@ _MD5_RETRY_TTL = 6 * 3600
 _X_RETRY_TTL = 60
 
 
+def source_failed(post_id, source):
+    return (post_id, source, None) in _MD5_RETRY
+
+
 def recover_md5_lazy(con, post_id, source, now=None, *, cache=None, expected=None):
     """Resolve a candidate only for the current post, without overwriting a known hash."""
     now = now if now is not None else time.monotonic()

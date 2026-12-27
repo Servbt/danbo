@@ -38,6 +38,11 @@ def public_response(body, mime="text/html"):
     return response
 
 
+def fanbox_response(body, *, restricted=False, fee=0):
+    post = dict(id="123", isRestricted=restricted, feeRequired=fee, body=body)
+    return public_response(json.dumps({"body":{"post":post}}).encode(), "application/json")
+
+
 class SourceMediaTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -164,6 +169,84 @@ class SourceMediaTest(unittest.TestCase):
             opener.return_value.open.assert_called_once()
             self.assertIsInstance(opener.call_args.args[0],crawl._NoRedirect)
         self.assertEqual(self.media("original")[2],GIF)
+
+    def test_pixiv_changed_file_has_thumbnail_and_separate_viewer_copy(self):
+        src = "https://i.pximg.net/img-original/img/2019/02/20/21/01/16/73292823_p0.jpg"
+        self.con.execute("UPDATE posts SET source=?,ext='jpg',size=1380923", (src,))
+        self.fetch.return_value = None
+        self.assertIsNone(search.recover_md5_lazy(self.con, 1, src))
+        jpg = b"\xff\xd8\xff\xda" + b"fixture" + b"\xff\xd9"
+        with patch("urllib.request.build_opener") as opener:
+            upstream = opener.return_value.open
+            upstream.return_value = public_response(jpg, "image/jpeg")
+            post = json.loads(self.get("/api/post?id=1")[2])
+            self.assertEqual(post["source_copy"], "Pixiv")
+            self.assertTrue(post["public_source"] and post["public_preview"])
+            self.assertFalse(post["restored"] or post["checking"])
+            self.assertEqual(self.get("/img?id=1&c=thumb720&u=source-copy")[0], 200)
+            self.assertEqual(self.get("/img?id=1&c=original&u=source-copy")[2], jpg)
+            upstream.assert_called_once()
+            self.assertEqual(upstream.call_args.args[0].get_header("Referer"), "https://www.pixiv.net/")
+        self.assertEqual(self.con.execute("SELECT md5,size FROM posts").fetchone(), (None,1380923))
+        self.assertIsNone(mc.local_path(1,"original"))
+
+    def test_pixiv_known_digest_can_fall_back_after_cdn_failure(self):
+        src = "https://i.pximg.net/img-original/img/2019/12/12/10/08/35/78255685_p0.jpg"
+        self.con.execute("UPDATE posts SET source=?,ext='jpg',md5=?", (src,DIGEST))
+        self.assertTrue(json.loads(self.get("/api/post?id=1")[2])["public_source"])
+        self.assertEqual(json.loads(self.get("/api/source-preview?id=1")[2])["source_copy"], "Pixiv")
+        for url in (src.replace("net/", "net.example.com/"), src.replace("net/", "net@localhost/")):
+            self.assertIsNone(crawl.source_copy(url, "jpg", 1, 1))
+        self.assertIsNone(crawl.source_copy(src, "mp4", 1, 1))
+
+    def test_fanbox_album_matches_dimensions_and_reuses_public_metadata(self):
+        src = "https://www.fanbox.cc/@test-user/posts/123?ref=home"
+        self.assertEqual(crawl.public_page(src)[0], "https://test-user.fanbox.cc/posts/123")
+        self.con.execute("UPDATE posts SET source=?", (src,))
+        base = "https://downloads.fanbox.cc/images/post/123/"
+        files = dict(a=dict(originalUrl=base+"a.gif",width=2,height=2),
+                     b=dict(originalUrl=base+"b.gif",width=1,height=1))
+        with patch("urllib.request.build_opener") as opener:
+            upstream = opener.return_value.open
+            upstream.return_value = fanbox_response(dict(imageMap=files))
+            self.assertFalse(app.source_rendition(src, "gif", 1, 1))
+            upstream.assert_not_called()
+            self.assertEqual(search.recover_md5_lazy(self.con, 1, src, cache=mc.store), DIGEST)
+            self.fetch.assert_called_once_with(base+"b.gif", len(GIF), "gif")
+            self.assertEqual(crawl.source_copy(src, "gif", 1, 1), ("Fanbox",base+"b.gif"))
+            self.assertIsNone(crawl.source_copy(src, "gif", None, None))
+            upstream.assert_called_once()
+            self.assertEqual(upstream.call_args.args[0].full_url, "https://api.fanbox.cc/post.info?postId=123")
+        self.assertEqual(self.media("original")[2], GIF)
+
+    def test_fanbox_restricted_or_unrelated_files_are_excluded(self):
+        page = crawl.public_page("https://test.fanbox.cc/posts/123")
+        base = "https://downloads.fanbox.cc/files/post/123/a.gif"
+        body = dict(files=[dict(url=base)])
+        with patch("urllib.request.build_opener") as opener:
+            for response in [fanbox_response(body, restricted=True), fanbox_response(body, fee=100),
+                             fanbox_response(dict(images=[dict(originalUrl=base.replace("123", "456")),
+                                                          dict(originalUrl=base.replace(".cc/", ".cc.example.org/"))]))]:
+                crawl._page_cache.clear()
+                opener.return_value.open.return_value = response
+                self.assertFalse(crawl.fanbox_files(page))
+
+    def test_fanbox_display_copy_video_supports_seeking(self):
+        src = "https://test.fanbox.cc/posts/123"
+        self.con.execute("UPDATE posts SET source=?,ext='mp4'", (src,))
+        url = "https://downloads.fanbox.cc/files/post/123/movie.mp4"
+        part = public_response(b"ftyp", "video/mp4; charset=UTF-8")
+        part.status = 206
+        part.headers["Content-Range"] = "bytes 4-7/120000000"
+        with patch("urllib.request.build_opener") as opener:
+            upstream = opener.return_value.open
+            upstream.side_effect = [fanbox_response(dict(fileMap=dict(a=dict(url=url)))), part]
+            self.assertEqual(json.loads(self.get("/api/source-preview?id=1")[2])["source_copy"], "Fanbox")
+            code, headers, data = self.get("/img?id=1&c=original&u=source-copy", Range="bytes=4-7")
+            self.assertEqual((code, headers["Content-Range"], data), (206, "bytes 4-7/120000000", b"ftyp"))
+            self.assertEqual(upstream.call_args.args[0].get_header("Range"), "bytes=4-7")
+            self.assertEqual(upstream.call_args.args[0].get_header("Referer"), "https://www.fanbox.cc/")
+        self.assertIsNone(mc.local_path(1,"original"))
 
     def test_fantia_cover_only_is_never_the_original(self):
         src = "https://fantia.jp/posts/123"

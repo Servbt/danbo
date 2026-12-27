@@ -558,14 +558,15 @@ def recover_md5_lazy(con, post_id, source, now=None, *, cache=None, expected=Non
     if last is not None and now - last < ttl:
         return None
     try:
-        sql = "SELECT ext,size FROM posts WHERE id=? AND source=? AND coalesce(md5,'')=?"
+        sql = "SELECT ext,size,w,h FROM posts WHERE id=? AND source=? AND coalesce(md5,'')=?"
         args = (post_id, source, expected or "")
         row = con.execute(sql, args).fetchone()
         if not row:
             return None
-        ext, size = row
+        ext, size, w, h = row
         match = crawl.recover_source_media({"id": post_id, "source": source, "md5": expected,
-                                          "file_ext": ext, "file_size": size, "resolve_page": True})
+                                          "file_ext": ext, "file_size": size, "resolve_page": True,
+                                          "width": w, "height": h})
         if match:
             md5, data = match
             if expected:

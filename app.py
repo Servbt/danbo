@@ -365,6 +365,10 @@ def local_thumbnail(pid, path, digest):
 
 def source_rendition(source, ext, w, h, *, cached_only=True):
     """Keep display-only renditions and public covers separate from originals."""
+    copy = crawl.source_copy(source, ext, w, h, cached_only=cached_only)
+    if copy:
+        return {"public_preview": True, "source_copy": copy[0], "original": "source-copy",
+                "sample": "", "thumb360": "source-copy", "thumb720": "source-copy"}
     if ext in ("png", "jpg", "jpeg", "webp", "gif") and crawl.public_preview(source, cached_only=cached_only):
         return {"public_preview": True, "original": "public-preview", "sample": "",
                 "thumb360": "public-preview", "thumb720": "public-preview"}
@@ -449,7 +453,9 @@ def post_payload(con, r, favs, big=False, follows=None, light=False, priority=Fa
         # give the UI the artwork page instead so the link is worth clicking.
         "source_page": pixiv_artwork_url(r[10] or ""),
         **({"x_source": ur["x_source"]} if "x_source" in ur else {}),
-        **({"public_source": True} if crawl.public_page(source) or crawl.public_preview(source, cached_only=True) else {}),
+        **({"public_source": True} if crawl.public_page(source) or crawl.public_preview(source, cached_only=True)
+           or crawl.source_copy(source, r[3], r[5], r[6], cached_only=True) else {}),
+        **({"source_copy": ur["source_copy"]} if ur.get("source_copy") else {}),
         **({"public_preview": True} if ur.get("public_preview") else {}),
         "restored": restored, "recovery_candidate": marked, "checking": checking,
         "tagcats": [cats.get(t, "general") for t in tags],
@@ -1340,7 +1346,7 @@ class H(BaseHTTPRequestHandler):
             _url = p.get("u", [""])[0]
             _kind = p.get("c", [""])[0]
             _pid = p.get("id", [""])[0]
-            if _url in ("x-source", "public-preview"):
+            if _url in ("x-source", "public-preview", "source-copy"):
                 return self._source_media(_pid, _kind, self.headers.get("Range"), _url)
             saved = FS.local(_pid, _kind, make_thumbnail=saved_thumbnail)
             if saved:
@@ -1524,25 +1530,36 @@ class H(BaseHTTPRequestHandler):
         return rows, total
 
     def _source_media(self, pid, kind, rng, marker):
-        # Use the recorded status only. No user URL, redirect, archive writes
+        # Use the recorded source only. No user URL, redirect, archive writes
         # or original cache entries for a possibly re-encoded source.
         if kind not in ("thumb", "thumb720", "original") or not re.fullmatch("[0-9]{1,16}", pid):
             return self._send(400, b"", "text/plain")
         row = db().execute("SELECT source,ext,w,h FROM posts WHERE id=?", (pid,)).fetchone()
         if not row or not row[0]:
             return self._send(404, b"", "text/plain")
-        if marker == "public-preview":
+        if marker == "public-preview" or (marker == "source-copy" and row[1] == "mp4" and kind != "original"):
             with _source_slots:
                 preview = crawl.public_preview(row[0])
             if not preview:
                 return self._send(404, b"", "text/plain")
             return self._public_image(preview)
-        with _source_slots:
-            media = crawl.x_display(*row)
-        url = media[0 if kind == "original" else 1] if media else None
-        if not url:
-            return self._send(404, b"", "text/plain")
-        headers = {"User-Agent": UA, "Referer": "https://x.com/"}
+        if marker == "source-copy":
+            with _source_slots:
+                copy = crawl.source_copy(*row)
+            if not copy:
+                return self._send(404, b"", "text/plain")
+            url = copy[1]
+            if row[1] != "mp4":
+                return self._public_image(url, source_copy=True, compact=kind != "original")
+            video = True
+        else:
+            with _source_slots:
+                media = crawl.x_display(*row)
+            url = media[0 if kind == "original" else 1] if media else None
+            if not url:
+                return self._send(404, b"", "text/plain")
+            video = url.startswith("https://video.twimg.com/")
+        headers = {"User-Agent": UA, "Referer": crawl._MEDIA_HOSTS[urllib.parse.urlsplit(url).netloc]}
         if rng and re.fullmatch(r"bytes=\d*-\d*", rng):
             headers["Range"] = rng
         req = urllib.request.Request(url, headers=headers, method=self.command)
@@ -1550,7 +1567,7 @@ class H(BaseHTTPRequestHandler):
             with urllib.request.build_opener(crawl._NoRedirect()).open(req, timeout=15) as r:
                 mime = r.headers.get("Content-Type", "").split(";")[0].lower()
                 length = int(r.headers.get("Content-Length", -1))
-                allowed = ("video/mp4",) if url.startswith("https://video.twimg.com/") else (
+                allowed = ("video/mp4",) if video else (
                     "image/jpeg", "image/png", "image/webp", "image/gif")
                 if r.status not in (200, 206) or mime not in allowed or length <= 0:
                     return self._send(502, b"", "text/plain")
@@ -1573,24 +1590,35 @@ class H(BaseHTTPRequestHandler):
         except (OSError, HTTPException, ValueError):
             return self._send(502, b"", "text/plain")
 
-    def _public_image(self, url):
+    def _public_image(self, url, source_copy=False, compact=False):
         # Display copies have their own cache key. They must never satisfy a
         # favorite archive check, even when the post and preview sizes agree.
         host = urllib.parse.urlsplit(url).netloc
-        if host not in crawl._PUBLIC_HOSTS:
+        if host not in (("i.pximg.net", "downloads.fanbox.cc") if source_copy else crawl._PUBLIC_HOSTS):
             return self._send(404, b"", "text/plain")
         stem = hashlib.sha256(("public:" + url).encode()).hexdigest()[:32]
         key = "preview-" + stem
+        kind = "sample" if source_copy else "thumb720"
+        def serve(path):
+            if compact:
+                preview = local_thumbnail(key, path, stem)
+                if preview:
+                    return self._serve_file(preview[0], None, preview[1])
+            return self._serve_file(path, None, FS.TYPES[os.path.splitext(path)[1][1:]])
         with _source_locks[int(stem[:4], 16) % len(_source_locks)]:
-            path = MC.local_path(key, "thumb720")
+            if compact:
+                preview = MC.local_path(key, "thumb720")
+                if preview:
+                    return self._serve_file(preview, None, "image/jpeg")
+            path = MC.local_path(key, kind)
             if path:
-                return self._serve_file(path, None, FS.TYPES[os.path.splitext(path)[1][1:]])
+                return serve(path)
             try:
-                req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": crawl._PUBLIC_HOSTS[host]})
+                req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": crawl._MEDIA_HOSTS[host]})
                 with _source_slots, urllib.request.build_opener(crawl._NoRedirect()).open(req, timeout=10) as r:
                     mime = r.headers.get("Content-Type", "").split(";")[0].strip().lower()
                     ext = {"image/jpeg":"jpg", "image/gif":"gif", "image/png":"png", "image/webp":"webp"}.get(mime)
-                    limit = 24 * 1024 * 1024
+                    limit = crawl._MAX_SOURCE if source_copy else 24 * 1024 * 1024
                     size = int(r.headers.get("Content-Length", 0))
                     if r.status != 200 or not ext or size > limit:
                         return self._send(502, b"", "text/plain")
@@ -1600,7 +1628,10 @@ class H(BaseHTTPRequestHandler):
             except (OSError, HTTPException, ValueError):
                 return self._send(502, b"", "text/plain")
             try:
-                MC.store(key, "thumb720", stem, ext, data, mime)
+                if MC.store(key, kind, stem, ext, data, mime) and compact:
+                    path = MC.local_path(key, kind)
+                    if path:
+                        return serve(path)
             except (OSError, sqlite3.Error, ValueError):
                 pass
         return self._send(200, data, mime, {"X-Content-Type-Options":"nosniff"}, cache="private, max-age=300")

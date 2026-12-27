@@ -98,6 +98,7 @@ def fetch_range(lo, hi):
 
 # Source URLs are user-provided data. Only consider known direct media hosts.
 _MEDIA_HOSTS = {"i.pximg.net": "https://www.pixiv.net/",
+                "downloads.fanbox.cc": "https://www.fanbox.cc/",
                 "pbs.twimg.com": "https://x.com/",
                 # X-SOURCE-RECOVERY: videos are served from video.twimg.com, not
                 # pbs.twimg.com, so video posts need their own allowed host.
@@ -178,6 +179,9 @@ def public_page(source):
     if not source or not source.startswith(("https://", "http://")):
         return None
     path = re.split(r"[?#]", source.split("://", 1)[1], 1)[0].rstrip("/")
+    creator = re.fullmatch(r"(?:www\.)?fanbox\.cc/@([a-zA-Z0-9_-]+)/posts/(\d+)", path, re.ASCII)
+    if creator:
+        path = f"{creator[1]}.fanbox.cc/posts/{creator[2]}"
     for pattern, media, exact in _PAGE_RULES:
         match = re.fullmatch(pattern, path, re.ASCII)
         if match:
@@ -207,9 +211,8 @@ class _PublicImages(HTMLParser):
             target[url] = None
 
 
-def page_images(page, *, cached_only=False):
+def _cached_lookup(url, fetch, cached_only):
     """Bounded, shared lookup for rows pointing at the same album."""
-    url, pattern, _ = page
     def cached():
         with _page_lock:
             hit = _page_cache.get(url)
@@ -222,21 +225,81 @@ def page_images(page, *, cached_only=False):
         images = cached()
         if images is not None:
             return images
-        images = ()
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html"})
-            with urllib.request.build_opener(_NoRedirect()).open(req, timeout=6) as response:
-                if response.status == 200 and response.headers.get("Content-Type", "").split(";")[0] == "text/html":
-                    parser = _PublicImages(pattern)
-                    parser.feed(response.read(1 << 20).decode("utf-8", "replace"))
-                    images = tuple(parser.links or parser.covers)
-        except (OSError, HTTPException, ValueError, AssertionError):
-            pass
+            images = fetch()
+        except (OSError, HTTPException, ValueError, AssertionError, AttributeError, TypeError):
+            images = ()
         with _page_lock:
             _page_cache[url] = (time.monotonic() + (1800 if images else 60), images)
             if len(_page_cache) > 512:
                 _page_cache.popitem(last=False)
         return images
+
+
+def page_images(page, *, cached_only=False):
+    url, pattern, _ = page
+    def fetch():
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html"})
+        with urllib.request.build_opener(_NoRedirect()).open(req, timeout=6) as response:
+            if response.status == 200 and response.headers.get("Content-Type", "").split(";")[0] == "text/html":
+                parser = _PublicImages(pattern)
+                parser.feed(response.read(1 << 20).decode("utf-8", "replace"))
+                return tuple(parser.links or parser.covers)
+        return ()
+    return _cached_lookup(url, fetch, cached_only)
+
+
+def fanbox_files(page, *, cached_only=False):
+    """Only public attachments explicitly returned by the anonymous post API."""
+    post_id = page[0].rsplit("/", 1)[-1]
+    api = "https://api.fanbox.cc/post.info?postId=" + post_id
+    def fetch():
+        req = urllib.request.Request(api, headers={"User-Agent": UA, "Accept": "application/json",
+            "Origin": "https://www.fanbox.cc", "Referer": "https://www.fanbox.cc/"})
+        with urllib.request.build_opener(_NoRedirect()).open(req, timeout=6) as r:
+            payload = json.loads(r.read(2 << 20)).get("body") or {}
+        post = payload.get("post", payload)
+        if (str(post.get("id")) != post_id or post.get("isRestricted") is not False
+                or post.get("feeRequired") != 0):
+            return ()
+        body = post.get("body") or {}
+        items = list(body.get("images") or []) + list(body.get("files") or [])
+        for key in ("imageMap", "fileMap"):
+            items.extend((body.get(key) or {}).values())
+        files = []
+        allowed = re.compile(r"https://downloads\.fanbox\.cc/(?:images|files)/post/" + post_id +
+                             r"/[a-zA-Z0-9_-]+\.(?:png|jpe?g|gif|webp|mp4)(?:\?[^\s#\\]+)?")
+        for item in items[:100]:
+            url = item.get("originalUrl") or item.get("url") or ""
+            if allowed.fullmatch(url):
+                files.append((url, item.get("width"), item.get("height"), item.get("size")))
+        return tuple(files)
+    return _cached_lookup(api, fetch, cached_only)
+
+
+def fanbox_candidates(page, ext, w, h, *, cached_only=False):
+    files = [f for f in fanbox_files(page, cached_only=cached_only)
+             if _media_ext(urllib.parse.urlsplit(f[0])) == _format(ext)]
+    if len(files) > 1 and w and h:
+        files = [f for f in files if not (f[1] and f[2]) or f[1:3] == (w, h)]
+    return files
+
+
+def source_copy(source, ext, w, h, *, cached_only=False):
+    """An identifiable source rendition may differ from the archived bytes."""
+    if not source:
+        return None
+    source = source.strip()
+    if _format(ext) in ("jpg", "png", "gif", "webp") and re.fullmatch(
+            r"https://i\.pximg\.net/img-original/img/(?:\d+/){6}\d+_p\d+"
+            r"\.(?:jpg|jpeg|png|gif|webp)(?:\?[^\s#\\]+)?", source, re.ASCII):
+        return "Pixiv", source
+    page = public_page(source)
+    if page and ".fanbox.cc/" in page[0]:
+        files = fanbox_candidates(page, ext, w, h, cached_only=cached_only)
+        if len(files) == 1:
+            return "Fanbox", files[0][0]
+    return None
 
 
 def public_preview(source, *, cached_only=False):
@@ -409,7 +472,12 @@ def recover_source_media(post):
         size = post.get("file_size")
         ext = _format(post.get("file_ext"))
         page = public_page(url) if post.get("resolve_page") else None
-        if page:
+        if page and ".fanbox.cc/" in page[0]:
+            files = fanbox_candidates(page, ext, post.get("width"), post.get("height"))
+            images = [u for u, _, _, n in files if not n or n == size][:32]
+            if len(files) != 1 or ext == "mp4":
+                page_images(page)  # Cover for ambiguous albums or a video poster.
+        elif page:
             images = page_images(page)
             if not page[2]:
                 return None

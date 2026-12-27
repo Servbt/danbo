@@ -210,6 +210,7 @@ button.pill[aria-pressed="true"]::before{content:'';width:7px;height:7px;border-
  display:grid;place-items:center;color:var(--dim);font:600 11px/1.4 var(--mono)}
 .card-media.public-preview::after{content:"Source preview";position:absolute;bottom:6px;left:6px;
  background:#121212d9;color:white;padding:4px 7px;border-radius:4px;font:600 11px/1.3 var(--mono)}
+.card-media.public-preview.source-copy::after{content:"Source file"}
 /* HIDE-UNAVAILABLE: the tile keeps its slot in markup, but the whole card is
    removed from the flow when the filter is on, so the grid closes up. */
 body.hide-gone .card:has(.card-media.gone){display:none}
@@ -1070,6 +1071,7 @@ function loadPreview(img,p){
  const shell=img.closest('.card-media,button[data-i]');
  img.onerror=null;
  shell?.classList.toggle('public-preview',!!p.public_preview);
+ shell?.classList.toggle('source-copy',!!p.source_copy);
  if(p.checking && !p.thumb && !p.thumb720){
   shell?.classList.add('checking');
   return;
@@ -1113,6 +1115,7 @@ function loadPreview(img,p){
     if(!img.isConnected || img.naturalWidth || img.onerror || p.public_preview)return;
     if(!row?.public_preview){shell.classList.add('gone');return}
     shell.classList.add('public-preview');
+    shell.classList.toggle('source-copy',!!row.source_copy);
     img.onerror=()=>shell.classList.add('gone');
     img.src=imgUrl(row.thumb720,p.id,'thumb720');
    });
@@ -2344,7 +2347,8 @@ function checkRecovery(p,failed=false){
  if(isRemotePost(p)||!/^\d+$/.test(String(p.id)))return;
  if(p.public_preview){
   recoveryCheck=null;
-  box.textContent=failed?'The source preview could not be loaded.':
+  box.textContent=failed?'The source media could not be loaded.':
+   p.source_copy?`Showing the ${p.source_copy} file. It may differ from the archived version.`:
    'Public preview only. The source site may show a blurred image or the cover of an album.';
   return;
  }
@@ -2608,7 +2612,7 @@ vtags.querySelectorAll('.tag').forEach(b=>{
   : p.source_host?`<span class="srchost">${esc(p.source_host)}</span>`:'';
  vlinks.innerHTML=(p.page?`<a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer">${source} post ↗</a>`:'')+
   (p.x_source?`<a href="${esc(p.x_source)}" target="_blank" rel="noopener noreferrer">X source file ↗</a>`:
-   p.original?`<a href="${esc(imgUrl(p.original,p.id,'original'))}" target="_blank" rel="noopener noreferrer">${p.public_preview?'Public preview':'Original file'} ↗</a>`:'')+
+   p.original?`<a href="${esc(imgUrl(p.original,p.id,'original'))}" target="_blank" rel="noopener noreferrer">${p.source_copy?esc(p.source_copy)+' source file':p.public_preview?'Public preview':'Original file'} ↗</a>`:'')+
   (!remote?srcLink:'')+elsewhereLinks(tg,cats);
  wireElsewhere();
  if(changed)buildStrip();

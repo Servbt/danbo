@@ -720,6 +720,21 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/stats":
             return self._send(200, json.dumps(STATS))
 
+        if u.path == "/api/source-audit":
+            from pathlib import Path
+            path = Path.home() / ".local/state/danbo-source-audit/results.db"
+            try:
+                with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=1)) as audit:
+                    audit.row_factory = sqlite3.Row
+                    if "id" in p:
+                        item = audit.execute("SELECT * FROM results WHERE id=?", (p["id"][0],)).fetchone()
+                        return self._send(200 if item else 404, json.dumps(dict(item) if item else {}))
+                    progress = dict(audit.execute("SELECT * FROM progress").fetchone())
+                    progress["counts"] = dict(audit.execute("SELECT status,count(*) FROM results GROUP BY status"))
+                    return self._send(200, json.dumps(progress), cache="no-store")
+            except (sqlite3.Error, TypeError):
+                return self._send(503, json.dumps({"error": "Audit not ready"}))
+
         # ---- favourites ----
         if u.path == "/api/grid-updates":
             ids = [int(i) for i in p.get("ids", [""])[0].split(",")[:100]

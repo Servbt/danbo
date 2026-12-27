@@ -165,6 +165,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def source_opener():
+    """The standalone audit adds request pacing here in its own process."""
+    return urllib.request.build_opener(_NoRedirect())
+
+
 # Each supported public page has an explicit URL shape and allowed media paths.
 # Open Graph covers need not depict the archived attachment. Only sites that
 # publish attachment URLs participate in byte-for-byte recovery.
@@ -256,7 +261,7 @@ def page_images(page, *, cached_only=False):
     url, pattern, _ = page
     def fetch():
         headers = {"User-Agent": UA, "Accept": "text/html"}
-        opener = urllib.request.build_opener(_NoRedirect())
+        opener = source_opener()
         try:
             result = opener.open(urllib.request.Request(url, headers=headers), timeout=6)
         except urllib.error.HTTPError as err:
@@ -283,7 +288,7 @@ def fanbox_files(page, *, cached_only=False):
     def fetch():
         req = urllib.request.Request(api, headers={"User-Agent": UA, "Accept": "application/json",
             "Origin": "https://www.fanbox.cc", "Referer": "https://www.fanbox.cc/"})
-        with urllib.request.build_opener(_NoRedirect()).open(req, timeout=6) as r:
+        with source_opener().open(req, timeout=6) as r:
             payload = json.loads(r.read(2 << 20)).get("body") or {}
         post = payload.get("post", payload)
         if (str(post.get("id")) != post_id or post.get("isRestricted") is not False
@@ -373,7 +378,7 @@ def attachment_files(ref, *, cached_only=False):
     def fetch():
         req = urllib.request.Request(api, headers={"User-Agent": UA, "Accept": "application/json",
                                                    "Referer": origin})
-        with urllib.request.build_opener(_NoRedirect()).open(req, timeout=6) as r:
+        with source_opener().open(req, timeout=6) as r:
             if r.status != 200 or "application/json" not in r.headers.get("Content-Type", ""):
                 return ()
             data = json.loads(r.read(2 << 20))
@@ -479,7 +484,7 @@ def _fetch_x(m):
         req = urllib.request.Request(f"https://{host}/{user}/status/{key}",
                                      headers={"User-Agent": UA, "Accept": "application/json"})
         try:
-            with urllib.request.build_opener(_NoRedirect()).open(req, timeout=5) as r:
+            with source_opener().open(req, timeout=5) as r:
                 if r.status != 200:
                     continue
                 payload = json.loads(r.read(1 << 20))

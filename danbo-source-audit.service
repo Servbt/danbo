@@ -1,0 +1,25 @@
+[Unit]
+Description=Danbo one-pass source availability audit
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=4
+
+[Service]
+Type=simple
+User=hermes
+WorkingDirectory=/srv/hermes-workspace/danbo
+ExecStart=/usr/bin/python3 -B source_audit.py /srv/hermes-workspace/danbo/danbooru.db
+Nice=15
+IOSchedulingClass=idle
+Restart=on-failure
+RestartSec=45
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/hermes/.local/state/danbo-source-audit
+MemoryMax=384M
+
+[Install]
+WantedBy=multi-user.target

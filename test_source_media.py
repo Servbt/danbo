@@ -31,6 +31,13 @@ SOURCE = "https://i.pximg.net/archive.gif"
 URLS = search.urls(DIGEST, "gif", 1, 1)
 
 
+def public_response(body, mime="text/html"):
+    response = io.BytesIO(body)
+    response.status = 200
+    response.headers = {"Content-Type": mime, "Content-Length": str(len(body))}
+    return response
+
+
 class SourceMediaTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -41,6 +48,7 @@ class SourceMediaTest(unittest.TestCase):
         self.enterContext(patch.multiple(mc, DB=str(db), MEDIA=str(home/"media")))
         self.enterContext(patch.multiple(fs, ROOT=home/"archive", INDEX=home/"archive.db", DB=db))
         self.enterContext(patch.object(search, "_MD5_RETRY", {}))
+        self.enterContext(patch.object(crawl, "_page_cache", {}))
         self.con = sqlite3.connect(db, isolation_level=None)
         self.addCleanup(self.con.close)
         for schema in ["schema", "favorites", "cache", "follows"]:
@@ -140,6 +148,65 @@ class SourceMediaTest(unittest.TestCase):
             for job in jobs:
                 job()
             self.assertEqual([call.args[1] for call in recover.call_args_list], [2, 1])
+
+    def test_plurk_matches_second_attachment_and_shares_album_lookup(self):
+        src = "https://www.plurk.com/p/abc123"
+        self.con.execute("UPDATE posts SET source=?", (src,))
+        html = (b'<meta property="og:image" content="https://s.plurk.com/icon.png">'
+                b'<a class="ex_link pictureservices" href="https://images.plurk.com/first.gif"></a>'
+                b'<a href="https://images.plurk.com/second.gif" class="pictureservices"></a>')
+        self.fetch.side_effect = [None, GIF]
+        with patch("urllib.request.build_opener") as opener:
+            opener.return_value.open.return_value = public_response(html)
+            self.assertEqual(search.recover_md5_lazy(self.con,1,src,cache=mc.store),DIGEST)
+            self.assertEqual(self.fetch.call_args.args[0],"https://images.plurk.com/second.gif")
+            self.assertIsNone(crawl.public_preview(src))
+            opener.return_value.open.assert_called_once()
+            self.assertIsInstance(opener.call_args.args[0],crawl._NoRedirect)
+        self.assertEqual(self.media("original")[2],GIF)
+
+    def test_fantia_cover_only_is_never_the_original(self):
+        src = "https://fantia.jp/posts/123"
+        self.con.execute("UPDATE posts SET source=?", (src,))
+        html = (b'<meta property="og:image" content="https://c.fantia.jp/uploads/post/file/222/other.gif">'
+                b'<meta content="https://c.fantia.jp/uploads/post/file/123/blurred_ogp_test.gif" property="og:image">')
+        with patch("urllib.request.build_opener") as opener:
+            upstream = opener.return_value.open
+            upstream.side_effect = [public_response(html),public_response(GIF,"image/gif")]
+            self.assertTrue(json.loads(self.get("/api/post?id=1")[2])["checking"])
+            for _ in range(100):
+                result = json.loads(self.get("/api/grid-updates?ids=1")[2])
+                if not result["pending"]:
+                    break
+                time.sleep(.01)
+            self.assertTrue(result["posts"][0]["public_preview"])
+            post = json.loads(self.get("/api/post?id=1")[2])
+            self.assertTrue(post["public_preview"] and post["source_safe"])
+            self.assertFalse(post["restored"] or post["checking"])
+            for kind in ("thumb720","original"):
+                self.assertEqual(self.get("/img?id=1&c="+kind+"&u=public-preview")[2],GIF)
+            self.assertEqual(upstream.call_count,2)
+            self.assertTrue(upstream.call_args.args[0].full_url.endswith("/123/blurred_ogp_test.gif"))
+        self.fetch.assert_not_called()
+        self.assertIsNone(self.con.execute("SELECT md5 FROM posts").fetchone()[0])
+        self.assertFalse(search.is_md5_restored(self.con,1))
+        self.assertIsNone(mc.local_path(1,"original"))
+
+    def test_public_preview_rejects_unrelated_assets_and_html(self):
+        with patch("urllib.request.build_opener") as opener:
+            for url in ("https://fantia.jp.example.org/posts/1","https://www.plurk.com@localhost/p/1",
+                        "https://example.org/1.jpg","https://c.fantia.jp@localhost/test.gif"):
+                self.assertIsNone(crawl.public_preview(url))
+            opener.assert_not_called()
+            opener.return_value.open.side_effect = [
+                public_response(b'<meta property="og:image" content="https://cdn.bsky.app/img/avatar_thumbnail/plain/x">'),
+                public_response(b'<meta property="og:image" content="https://images.plurk.com.example.net/test.gif">'),
+                public_response(b'<html>login</html>', "image/jpeg")]
+            self.assertIsNone(crawl.public_preview("https://bsky.app/profile/example.org/post/abc"))
+            self.assertIsNone(crawl.public_preview("https://www.plurk.com/p/example"))
+            self.con.execute("UPDATE posts SET source='https://c.fantia.jp/uploads/post/file/123/test.jpg'")
+            self.assertEqual(self.get("/img?id=1&c=original&u=public-preview")[0],502)
+            self.assertIsNone(mc.local_path(1,"original"))
 
     def test_reencoded_x_video_is_display_only_with_poster_and_seeking(self):
         src = "https://twitter.com/example/status/123"

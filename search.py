@@ -551,13 +551,13 @@ def recover_md5_lazy(con, post_id, source, now=None, *, cache=None, expected=Non
     now = now if now is not None else time.monotonic()
     src = source or ""
     is_x = ("twitter.com/" in src) or ("x.com/" in src) or ("twimg.com/" in src)
-    ttl = _X_RETRY_TTL if is_x else _MD5_RETRY_TTL
+    import crawl
+    ttl = _X_RETRY_TTL if is_x or crawl.public_page(src) else _MD5_RETRY_TTL
     key = (post_id, source, expected)
     last = _MD5_RETRY.get(key)
     if last is not None and now - last < ttl:
         return None
     try:
-        import crawl
         sql = "SELECT ext,size FROM posts WHERE id=? AND source=? AND coalesce(md5,'')=?"
         args = (post_id, source, expected or "")
         row = con.execute(sql, args).fetchone()
@@ -565,7 +565,7 @@ def recover_md5_lazy(con, post_id, source, now=None, *, cache=None, expected=Non
             return None
         ext, size = row
         match = crawl.recover_source_media({"id": post_id, "source": source, "md5": expected,
-                                          "file_ext": ext, "file_size": size})
+                                          "file_ext": ext, "file_size": size, "resolve_page": True})
         if match:
             md5, data = match
             if expected:

@@ -11,6 +11,9 @@ Design carried over from the earlier build's failures:
 import json, os, re, sqlite3, sys, time, threading, urllib.parse, urllib.request, urllib.error, random, hashlib
 import storageguard as SG
 from collections import OrderedDict
+from html.parser import HTMLParser
+from http.client import HTTPException
+from functools import lru_cache
 
 API = "https://danbooru.donmai.us/posts.json"
 FIELDS = ("id,created_at,md5,file_ext,file_size,image_width,image_height,rating,"
@@ -100,6 +103,17 @@ _MEDIA_HOSTS = {"i.pximg.net": "https://www.pixiv.net/",
                 # pbs.twimg.com, so video posts need their own allowed host.
                 "video.twimg.com": "https://x.com/",
                 "cdn.donmai.us": "https://danbooru.donmai.us/"}
+_PUBLIC_HOSTS = {
+    "images.plurk.com": "https://www.plurk.com/",
+    "c.fantia.jp": "https://fantia.jp/",
+    "media.misskeyusercontent.jp": "https://misskey.io/",
+    "pixiv.pximg.net": "https://www.fanbox.cc/",
+    "cdn.bsky.app": "https://bsky.app/",
+    "cdna.artstation.com": "https://www.artstation.com/",
+    "cdnb.artstation.com": "https://www.artstation.com/",
+    "cdn.poipiku.com": "https://poipiku.com/",
+}
+_MEDIA_HOSTS.update(_PUBLIC_HOSTS)
 _MEDIA_TYPES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif",
                 "webp": "image/webp", "webm": "video/webm", "mp4": "video/mp4",
                 "zip": "application/zip"}
@@ -141,6 +155,106 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# Each supported public page has an explicit URL shape and allowed media paths.
+# Open Graph covers need not depict the archived attachment. Only sites that
+# publish attachment URLs participate in byte-for-byte recovery.
+_PAGE_RULES = (
+    (r"(?:www\.)?plurk\.com/p/[A-Za-z0-9]+", r"images\.plurk\.com/[A-Za-z0-9]+\.\w+", True),
+    (r"fantia\.jp/posts/(\d+)", r"c\.fantia\.jp/uploads/post/file/{id}/[\w.-]+", False),
+    (r"misskey\.io/notes/[A-Za-z0-9]+", r"media\.misskeyusercontent\.jp/io/[\w.-]+", True),
+    (r"[\w-]+\.fanbox\.cc/(?:@[\w-]+/)?posts/(\d+)",
+     r"pixiv\.pximg\.net/(?:c/[\w-]+/)?fanbox/public/images/post/{id}/cover/[\w.-]+", False),
+    (r"bsky\.app/profile/[\w.:-]+/post/[\w-]+", r"cdn\.bsky\.app/img/feed_(?:fullsize|thumbnail)/plain/[\w.:%@/-]+", False),
+    (r"(?:www\.)?artstation\.com/artwork/[\w-]+", r"cdn[ab]\.artstation\.com/p/assets/images/[\w./-]+", False),
+)
+_page_cache = OrderedDict()
+_page_lock = threading.Lock()
+_page_fetch = [threading.Lock() for _ in range(32)]
+
+
+@lru_cache(maxsize=2048)
+def public_page(source):
+    """Only request the canonical public post, without auth or tracking parameters."""
+    if not source or not source.startswith(("https://", "http://")):
+        return None
+    path = re.split(r"[?#]", source.split("://", 1)[1], 1)[0].rstrip("/")
+    for pattern, media, exact in _PAGE_RULES:
+        match = re.fullmatch(pattern, path, re.ASCII)
+        if match:
+            if path.startswith("plurk.com/"):
+                path = "www." + path
+            return "https://" + path, media.replace("{id}", match[1] if match.groups() else ""), exact
+    return None
+
+
+class _PublicImages(HTMLParser):
+    def __init__(self, pattern):
+        super().__init__()
+        self.allowed = re.compile("https://" + pattern, re.ASCII)
+        self.links = {}
+        self.covers = {}
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "a" and "pictureservices" in (a.get("class") or "").split():
+            target, url = self.links, a.get("href")
+        elif tag == "meta" and (a.get("property") or a.get("name")) in ("og:image", "og:image:secure_url", "twitter:image"):
+            target, url = self.covers, a.get("content")
+        else:
+            return
+        if (url and len(url) <= 2048 and len(target) < 12 and not re.search(r"[\s\\#]", url)
+                and self.allowed.fullmatch(url.partition("?")[0]) and "/../" not in url):
+            target[url] = None
+
+
+def page_images(page, *, cached_only=False):
+    """Bounded, shared lookup for rows pointing at the same album."""
+    url, pattern, _ = page
+    def cached():
+        with _page_lock:
+            hit = _page_cache.get(url)
+            if hit and hit[0] > time.monotonic():
+                return hit[1]
+    images = cached()
+    if cached_only or images is not None:
+        return images or ()
+    with _page_fetch[hash(url) % len(_page_fetch)]:
+        images = cached()
+        if images is not None:
+            return images
+        images = ()
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html"})
+            with urllib.request.build_opener(_NoRedirect()).open(req, timeout=6) as response:
+                if response.status == 200 and response.headers.get("Content-Type", "").split(";")[0] == "text/html":
+                    parser = _PublicImages(pattern)
+                    parser.feed(response.read(1 << 20).decode("utf-8", "replace"))
+                    images = tuple(parser.links or parser.covers)
+        except (OSError, HTTPException, ValueError, AssertionError):
+            pass
+        with _page_lock:
+            _page_cache[url] = (time.monotonic() + (1800 if images else 60), images)
+            if len(_page_cache) > 512:
+                _page_cache.popitem(last=False)
+        return images
+
+
+def public_preview(source, *, cached_only=False):
+    """Return a single unambiguous public image or cover, never an arbitrary album item."""
+    page = public_page(source)
+    if page:
+        images = page_images(page, cached_only=cached_only)
+        return images[0] if len(images) == 1 else None
+    if source and source.startswith("https://"):
+        try:
+            parts = urllib.parse.urlsplit(source)
+            if parts.netloc in _PUBLIC_HOSTS and _media_ext(parts) in ("jpg", "png", "gif", "webp"):
+                return source
+        except ValueError:
+            pass
+    return None
+
+
 _X_STATUS = re.compile(r"^https?://(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter)\.com/"
                        r"(?P<user>[A-Za-z0-9_]{1,15}|i/web)/status/(?P<id>\d+)"
                        r"(?:/(?:photo|video)/(?P<index>[1-4]))?(?=[/?#]|$)", re.I)
@@ -149,7 +263,7 @@ _x_lock = threading.Lock()
 
 
 def supported_source(source):
-    return source.startswith(_MEDIA_PREFIXES) or bool(_X_STATUS.match(source))
+    return source.startswith(_MEDIA_PREFIXES) or bool(_X_STATUS.match(source) or public_page(source))
 
 
 def _x_attachments(m, cached_only=False):
@@ -294,9 +408,15 @@ def recover_source_media(post):
         url = (post.get("source") or "").strip()
         size = post.get("file_size")
         ext = _format(post.get("file_ext"))
+        page = public_page(url) if post.get("resolve_page") else None
+        if page:
+            images = page_images(page)
+            if not page[2]:
+                return None
         if ext not in _MEDIA_TYPES or type(size) is not int or not 0 < size <= _MAX_SOURCE:
             return None
-        for candidate in _source_urls(url, ext):
+        candidates = (u for u in images if _media_ext(urllib.parse.urlsplit(u)) == ext) if page else _source_urls(url, ext)
+        for candidate in candidates:
             try:
                 data = _download_source_bytes(candidate, size, ext)
             except urllib.error.HTTPError as e:

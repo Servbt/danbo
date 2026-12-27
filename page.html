@@ -208,6 +208,8 @@ button.pill[aria-pressed="true"]::before{content:'';width:7px;height:7px;border-
 .card-media.gone img{display:none}
 .card-media.checking::before{content:"Checking source…";position:absolute;inset:0;
  display:grid;place-items:center;color:var(--dim);font:600 11px/1.4 var(--mono)}
+.card-media.public-preview::after{content:"Source preview";position:absolute;bottom:6px;left:6px;
+ background:#121212d9;color:white;padding:4px 7px;border-radius:4px;font:600 11px/1.3 var(--mono)}
 /* HIDE-UNAVAILABLE: the tile keeps its slot in markup, but the whole card is
    removed from the flow when the filter is on, so the grid closes up. */
 body.hide-gone .card:has(.card-media.gone){display:none}
@@ -903,7 +905,7 @@ async function updateMissing(items,active){
    if(!p.checking)continue;
    const row=valid && data.posts.find(it=>it.id===p.id);
    if(!row && valid && data.pending.includes(p.id))continue;
-   if(row)Object.assign(p,row,{thumb:row.thumb360,recovery_candidate:!row.x_source});
+   if(row)Object.assign(p,row,{thumb:row.thumb360,recovery_candidate:!row.x_source&&!row.public_preview});
    p.checking=false;
    refreshPreview(p);
    if(viewerPost===p){recoveryCheck=null;renderView(p)}
@@ -1055,9 +1057,19 @@ function previewUrl(p){
 
 const stripImages=new WeakMap();
 const decodedPreviews=new WeakMap();
+const publicLookups=new WeakMap();
+function lookupPublic(p){
+ if(!publicLookups.has(p)){
+  const lookup=api('/api/source-preview?id='+p.id,12000);
+  publicLookups.set(p,lookup);
+  lookup.finally(()=>publicLookups.delete(p));
+ }
+ return publicLookups.get(p);
+}
 function loadPreview(img,p){
  const shell=img.closest('.card-media,button[data-i]');
  img.onerror=null;
+ shell?.classList.toggle('public-preview',!!p.public_preview);
  if(p.checking && !p.thumb && !p.thumb720){
   shell?.classList.add('checking');
   return;
@@ -1074,7 +1086,7 @@ function loadPreview(img,p){
   add(imgUrl(p.sample,p.id,'sample'));
  }
  add(decodedPreviews.get(p));
- if(shell && !isRemotePost(p) && p.original && /^(?:jpe?g|webp|png|avif)$/i.test(p.ext)){
+ if(shell && !isRemotePost(p) && p.original && !p.public_preview && /^(?:jpe?g|webp|png|avif)$/i.test(p.ext)){
   // Only a visible, lazy-loaded card with no working preview needs the original.
   if(shell.classList.contains('card-media') || (p.size>0 && p.size<=2*1024*1024))
    add(imgUrl(p.original,p.id,'original'));
@@ -1095,6 +1107,17 @@ function loadPreview(img,p){
    return;
   }
   img.onerror=null;
+  if(shell?.classList.contains('card-media') && p.public_source && !p.public_preview && p.original){
+   // The grid can use a cover without replacing working viewer URLs.
+   lookupPublic(p).then(row=>{
+    if(!img.isConnected || img.naturalWidth || img.onerror || p.public_preview)return;
+    if(!row?.public_preview){shell.classList.add('gone');return}
+    shell.classList.add('public-preview');
+    img.onerror=()=>shell.classList.add('gone');
+    img.src=imgUrl(row.thumb720,p.id,'thumb720');
+   });
+   return;
+  }
   shell?.classList.add('gone');
  }
  img.onerror=next;
@@ -2301,11 +2324,11 @@ function setStage(p){
 // A viewer can render twice while the full post loads. Share the lookup
 // for this opening only, and discard late replies after paging or closing.
 let recoveryCheck=null;
-async function tryXFile(request){
+async function trySourceFile(request){
  const p=request.post;
- request.triedX=true;
- const row=await api('/api/x-source?id='+p.id,12000);
- if(recoveryCheck!==request || viewerPost!==p || !row?.x_source)return;
+ request.triedSource=true;
+ const row=await lookupPublic(p);
+ if(recoveryCheck!==request || viewerPost!==p || !(row?.x_source||row?.public_preview))return;
  Object.assign(p,row,{thumb:row.thumb360,checking:false,restored:false,recovery_candidate:false});
  refreshPreview(p);
  renderView(p);
@@ -2319,6 +2342,12 @@ function checkRecovery(p,failed=false){
   box.replaceChildren();
  }
  if(isRemotePost(p)||!/^\d+$/.test(String(p.id)))return;
+ if(p.public_preview){
+  recoveryCheck=null;
+  box.textContent=failed?'The source preview could not be loaded.':
+   'Public preview only. The source site may show a blurred image or the cover of an album.';
+  return;
+ }
  if(p.x_source){
   recoveryCheck=null;
   box.textContent=failed?'The X copy failed to load. Try the X source file link.':
@@ -2333,9 +2362,9 @@ function checkRecovery(p,failed=false){
   fetchRecovery(recoveryCheck);
  }
  if(failed)recoveryCheck.failed=true;
- if((recoveryCheck.failed || postUnavailable(p)) && !recoveryCheck.triedX &&
-    /^(?:(?:mobile|www)\.)?(?:twitter|x|fxtwitter|vxtwitter)\.com$/i.test(p.source_host||'')){
-  tryXFile(recoveryCheck);
+ if((recoveryCheck.failed || postUnavailable(p)) && !recoveryCheck.triedSource &&
+    (p.public_source || /^(?:(?:mobile|www)\.)?(?:twitter|x|fxtwitter|vxtwitter)\.com$/i.test(p.source_host||''))){
+  trySourceFile(recoveryCheck);
  }
  if('data' in recoveryCheck)showRecovery(recoveryCheck);
 }
@@ -2496,7 +2525,7 @@ function renderView(p=posts[curIdx]){
  const facts=[];
  if(ext)facts.push(['File type',ext.toUpperCase()]);
  if(p.w&&p.h)facts.push(['Dimensions',p.w+' × '+p.h]);
- if(p.size>0 && !p.x_source){
+ if(p.size>0 && !p.x_source && !p.public_preview){
   const mb=p.size/(1024*1024);
   facts.push(['File size',mb>=1?mb.toFixed(1)+' MiB':Math.ceil(p.size/1024)+' KiB']);
  }
@@ -2579,7 +2608,7 @@ vtags.querySelectorAll('.tag').forEach(b=>{
   : p.source_host?`<span class="srchost">${esc(p.source_host)}</span>`:'';
  vlinks.innerHTML=(p.page?`<a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer">${source} post ↗</a>`:'')+
   (p.x_source?`<a href="${esc(p.x_source)}" target="_blank" rel="noopener noreferrer">X source file ↗</a>`:
-   p.original?`<a href="${esc(imgUrl(p.original,p.id,'original'))}" target="_blank" rel="noopener noreferrer">Original file ↗</a>`:'')+
+   p.original?`<a href="${esc(imgUrl(p.original,p.id,'original'))}" target="_blank" rel="noopener noreferrer">${p.public_preview?'Public preview':'Original file'} ↗</a>`:'')+
   (!remote?srcLink:'')+elsewhereLinks(tg,cats);
  wireElsewhere();
  if(changed)buildStrip();

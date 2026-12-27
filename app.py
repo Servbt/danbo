@@ -193,6 +193,8 @@ def source_safe(src, tags=None):
         if bad.intersection(tags):
             return False
     h = source_host(src)
+    if crawl.public_page(src) or crawl.public_preview(src, cached_only=True):
+        return True
     return bool(h) and any(h == d or h.endswith("." + d) for d in SAFE_SOURCE_HOSTS)
 
 
@@ -361,8 +363,11 @@ def local_thumbnail(pid, path, digest):
     return None
 
 
-def x_rendition(source, ext, w, h, *, cached_only=True):
-    """Route a different X rendition separately from any verified original."""
+def source_rendition(source, ext, w, h, *, cached_only=True):
+    """Keep display-only renditions and public covers separate from originals."""
+    if ext in ("png", "jpg", "jpeg", "webp", "gif") and crawl.public_preview(source, cached_only=cached_only):
+        return {"public_preview": True, "original": "public-preview", "sample": "",
+                "thumb360": "public-preview", "thumb720": "public-preview"}
     media = crawl.x_display(source or "", ext, w, h, cached_only=cached_only)
     if not media:
         return {}
@@ -414,7 +419,7 @@ def post_payload(con, r, favs, big=False, follows=None, light=False, priority=Fa
         # Another post from this tweet can have a matching original. Try that
         # exact attachment first even if the status metadata is already cached.
         if S.source_failed(r[0], r[10]):
-            ur = x_rendition(source, r[3], r[5], r[6])
+            ur = source_rendition(source, r[3], r[5], r[6])
         if not ur:
             checking = enqueue_source(r[0], r[10], priority)
     marked = S.is_md5_restored(con, r[0])
@@ -444,6 +449,8 @@ def post_payload(con, r, favs, big=False, follows=None, light=False, priority=Fa
         # give the UI the artwork page instead so the link is worth clicking.
         "source_page": pixiv_artwork_url(r[10] or ""),
         **({"x_source": ur["x_source"]} if "x_source" in ur else {}),
+        **({"public_source": True} if crawl.public_page(source) or crawl.public_preview(source, cached_only=True) else {}),
+        **({"public_preview": True} if ur.get("public_preview") else {}),
         "restored": restored, "recovery_candidate": marked, "checking": checking,
         "tagcats": [cats.get(t, "general") for t in tags],
         "thumb": ur.get("thumb720" if big else "thumb360") or ur.get("thumb180") or "",
@@ -689,7 +696,7 @@ class H(BaseHTTPRequestHandler):
                     continue  # The hash can be committed just before the original is cached.
                 row = con.execute("SELECT md5,ext,w,h,source FROM posts WHERE id=?", (pid,)).fetchone()
                 if row:
-                    urls = S.urls(*row[:4]) or x_rendition(row[4], *row[1:4])
+                    urls = S.urls(*row[:4]) or source_rendition(row[4], *row[1:4])
                     if urls:
                         updates.append(dict(id=pid, **urls))
             return self._send(200, json.dumps(dict(posts=updates, pending=list(pending))))
@@ -1321,20 +1328,20 @@ class H(BaseHTTPRequestHandler):
                     except (OSError, HTTPException, ValueError):
                         suggestions = []
             return self._send(200, json.dumps(suggestions))
-        if u.path == "/api/x-source":
+        if u.path in ("/api/x-source", "/api/source-preview"):
             pid = p.get("id", [""])[0]
             if not re.fullmatch("[0-9]{1,16}", pid):
                 return self._send(400, "{}")
             row = db().execute("SELECT source,ext,w,h FROM posts WHERE id=?", (pid,)).fetchone()
             with _source_slots:
-                media = x_rendition(*row, cached_only=False) if row else {}
+                media = source_rendition(*row, cached_only=False) if row else {}
             return self._send(200 if media else 404, json.dumps(media))
         if u.path == "/img":
             _url = p.get("u", [""])[0]
             _kind = p.get("c", [""])[0]
             _pid = p.get("id", [""])[0]
-            if _url == "x-source":
-                return self._x_media(_pid, _kind, self.headers.get("Range"))
+            if _url in ("x-source", "public-preview"):
+                return self._source_media(_pid, _kind, self.headers.get("Range"), _url)
             saved = FS.local(_pid, _kind, make_thumbnail=saved_thumbnail)
             if saved:
                 path, mime = saved
@@ -1516,7 +1523,7 @@ class H(BaseHTTPRequestHandler):
                 rows.append(("__remote__", pj))
         return rows, total
 
-    def _x_media(self, pid, kind, rng):
+    def _source_media(self, pid, kind, rng, marker):
         # Use the recorded status only. No user URL, redirect, archive writes
         # or original cache entries for a possibly re-encoded source.
         if kind not in ("thumb", "thumb720", "original") or not re.fullmatch("[0-9]{1,16}", pid):
@@ -1524,6 +1531,12 @@ class H(BaseHTTPRequestHandler):
         row = db().execute("SELECT source,ext,w,h FROM posts WHERE id=?", (pid,)).fetchone()
         if not row or not row[0]:
             return self._send(404, b"", "text/plain")
+        if marker == "public-preview":
+            with _source_slots:
+                preview = crawl.public_preview(row[0])
+            if not preview:
+                return self._send(404, b"", "text/plain")
+            return self._public_image(preview)
         with _source_slots:
             media = crawl.x_display(*row)
         url = media[0 if kind == "original" else 1] if media else None
@@ -1559,6 +1572,38 @@ class H(BaseHTTPRequestHandler):
             return self._send(e.code if e.code in (404, 410, 416) else 502, b"", "text/plain")
         except (OSError, HTTPException, ValueError):
             return self._send(502, b"", "text/plain")
+
+    def _public_image(self, url):
+        # Display copies have their own cache key. They must never satisfy a
+        # favorite archive check, even when the post and preview sizes agree.
+        host = urllib.parse.urlsplit(url).netloc
+        if host not in crawl._PUBLIC_HOSTS:
+            return self._send(404, b"", "text/plain")
+        stem = hashlib.sha256(("public:" + url).encode()).hexdigest()[:32]
+        key = "preview-" + stem
+        with _source_locks[int(stem[:4], 16) % len(_source_locks)]:
+            path = MC.local_path(key, "thumb720")
+            if path:
+                return self._serve_file(path, None, FS.TYPES[os.path.splitext(path)[1][1:]])
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": crawl._PUBLIC_HOSTS[host]})
+                with _source_slots, urllib.request.build_opener(crawl._NoRedirect()).open(req, timeout=10) as r:
+                    mime = r.headers.get("Content-Type", "").split(";")[0].strip().lower()
+                    ext = {"image/jpeg":"jpg", "image/gif":"gif", "image/png":"png", "image/webp":"webp"}.get(mime)
+                    limit = 24 * 1024 * 1024
+                    size = int(r.headers.get("Content-Length", 0))
+                    if r.status != 200 or not ext or size > limit:
+                        return self._send(502, b"", "text/plain")
+                    data = r.read(limit + 1)
+                if len(data) > limit or not crawl.valid_media_bytes(data, ext, size or len(data)):
+                    return self._send(502, b"", "text/plain")
+            except (OSError, HTTPException, ValueError):
+                return self._send(502, b"", "text/plain")
+            try:
+                MC.store(key, "thumb720", stem, ext, data, mime)
+            except (OSError, sqlite3.Error, ValueError):
+                pass
+        return self._send(200, data, mime, {"X-Content-Type-Options":"nosniff"}, cache="private, max-age=300")
 
     def _img(self, url, kind, pid, rng=None):
         """Serve from the local cache when present, else proxy one CDN request.

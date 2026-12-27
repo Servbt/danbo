@@ -97,14 +97,13 @@ def fetch_range(lo, hi):
 
 
 # Source URLs are user-provided data. Only consider known direct media hosts.
-_MEDIA_HOSTS = {"i.pximg.net": "https://www.pixiv.net/",
-                "downloads.fanbox.cc": "https://www.fanbox.cc/",
-                "pbs.twimg.com": "https://x.com/",
+_MEDIA_HOSTS = {"pbs.twimg.com": "https://x.com/",
                 # X-SOURCE-RECOVERY: videos are served from video.twimg.com, not
                 # pbs.twimg.com, so video posts need their own allowed host.
                 "video.twimg.com": "https://x.com/",
                 "cdn.donmai.us": "https://danbooru.donmai.us/"}
 _PUBLIC_HOSTS = {
+    "64.media.tumblr.com": "https://www.tumblr.com/",
     "images.plurk.com": "https://www.plurk.com/",
     "c.fantia.jp": "https://fantia.jp/",
     "media.misskeyusercontent.jp": "https://misskey.io/",
@@ -114,7 +113,17 @@ _PUBLIC_HOSTS = {
     "cdnb.artstation.com": "https://www.artstation.com/",
     "cdn.poipiku.com": "https://poipiku.com/",
 }
+_COPY_HOSTS = {
+    "64.media.tumblr.com": "https://www.tumblr.com/",
+    "i.pximg.net": "https://www.pixiv.net/",
+    "downloads.fanbox.cc": "https://www.fanbox.cc/",
+    "files.yande.re": "https://yande.re/",
+    "pic.nijie.net": "https://nijie.info/",
+    "img.pawoo.net": "https://pawoo.net/",
+    **{f"i{i}.hdslb.com": "https://www.bilibili.com/" for i in range(3)},
+}
 _MEDIA_HOSTS.update(_PUBLIC_HOSTS)
+_MEDIA_HOSTS.update(_COPY_HOSTS)
 _MEDIA_TYPES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif",
                 "webp": "image/webp", "webm": "video/webm", "mp4": "video/mp4",
                 "zip": "application/zip"}
@@ -160,6 +169,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 # Open Graph covers need not depict the archived attachment. Only sites that
 # publish attachment URLs participate in byte-for-byte recovery.
 _PAGE_RULES = (
+    (r"[a-zA-Z0-9-]+\.tumblr\.com/post/\d+(?:/[\w-]+)?",
+     r"64\.media\.tumblr\.com/(?:[a-f0-9]{32}/)?(?:tumblr_[\w-]+|[a-f0-9-]+/s\d+x\d+/[a-f0-9]+)\.(?:jpe?g|png|gif|webp)", False),
     (r"(?:www\.)?plurk\.com/p/[A-Za-z0-9]+", r"images\.plurk\.com/[A-Za-z0-9]+\.\w+", True),
     (r"fantia\.jp/posts/(\d+)", r"c\.fantia\.jp/uploads/post/file/{id}/[\w.-]+", False),
     (r"misskey\.io/notes/[A-Za-z0-9]+", r"media\.misskeyusercontent\.jp/io/[\w.-]+", True),
@@ -182,6 +193,9 @@ def public_page(source):
     creator = re.fullmatch(r"(?:www\.)?fanbox\.cc/@([a-zA-Z0-9_-]+)/posts/(\d+)", path, re.ASCII)
     if creator:
         path = f"{creator[1]}.fanbox.cc/posts/{creator[2]}"
+    blog = re.fullmatch(r"(?:www\.)?tumblr\.com/([a-zA-Z0-9-]+)/(\d+)(?:/[\w-]+)?", path, re.ASCII)
+    if blog:
+        path = f"{blog[1]}.tumblr.com/post/{blog[2]}"
     for pattern, media, exact in _PAGE_RULES:
         match = re.fullmatch(pattern, path, re.ASCII)
         if match:
@@ -227,7 +241,7 @@ def _cached_lookup(url, fetch, cached_only):
             return images
         try:
             images = fetch()
-        except (OSError, HTTPException, ValueError, AssertionError, AttributeError, TypeError):
+        except (OSError, HTTPException, ValueError, AssertionError, AttributeError, TypeError, KeyError, IndexError):
             images = ()
         with _page_lock:
             _page_cache[url] = (time.monotonic() + (1800 if images else 60), images)
@@ -239,8 +253,19 @@ def _cached_lookup(url, fetch, cached_only):
 def page_images(page, *, cached_only=False):
     url, pattern, _ = page
     def fetch():
-        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html"})
-        with urllib.request.build_opener(_NoRedirect()).open(req, timeout=6) as response:
+        headers = {"User-Agent": UA, "Accept": "text/html"}
+        opener = urllib.request.build_opener(_NoRedirect())
+        try:
+            result = opener.open(urllib.request.Request(url, headers=headers), timeout=6)
+        except urllib.error.HTTPError as err:
+            # Tumblr appends a title slug. Follow only that exact post, once.
+            dest = err.headers.get("Location", "").partition("?")[0]
+            err.close()
+            if (err.code != 301 or ".tumblr.com/post/" not in url
+                    or not re.fullmatch(re.escape(url) + r"/[a-zA-Z0-9_-]+", dest)):
+                return ()
+            result = opener.open(urllib.request.Request(dest, headers=headers), timeout=6)
+        with result as response:
             if response.status == 200 and response.headers.get("Content-Type", "").split(";")[0] == "text/html":
                 parser = _PublicImages(pattern)
                 parser.feed(response.read(1 << 20).decode("utf-8", "replace"))
@@ -277,11 +302,114 @@ def fanbox_files(page, *, cached_only=False):
     return _cached_lookup(api, fetch, cached_only)
 
 
-def fanbox_candidates(page, ext, w, h, *, cached_only=False):
-    files = [f for f in fanbox_files(page, cached_only=cached_only)
-             if _media_ext(urllib.parse.urlsplit(f[0])) == _format(ext)]
+def matching_files(files, ext, w, h):
+    files = [f for f in files if _media_ext(urllib.parse.urlsplit(f[0])) == _format(ext)]
     if len(files) > 1 and w and h:
         files = [f for f in files if not (f[1] and f[2]) or f[1:3] == (w, h)]
+    return files
+
+
+_PIXIV_PATH = re.compile(
+    r"https?://(?:i\.pximg\.net|i[1-4]\.pixiv\.net)/"
+    r"(img-original/img/(?:\d+/){6}(\d+)_p(\d+)\.(?:jpg|jpeg|png|gif|webp))"
+    r"(?:\?[^\s#\\]+)?", re.ASCII)
+
+
+@lru_cache(maxsize=2048)
+def direct_image(source):
+    """Keep the page index and timestamp when migrating retired Pixiv CDNs."""
+    m = _PIXIV_PATH.fullmatch(source)
+    if m:
+        return "Pixiv", "https://i.pximg.net/" + m[1]
+    m = re.fullmatch(r"https?://(?:\d{1,2}\.)?media\.tumblr\.com/"
+                     r"((?:[a-f0-9]{32}/)?tumblr_[\w-]+\.(?:jpe?g|png|gif|webp))", source, re.ASCII)
+    if m:
+        return "Tumblr", "https://64.media.tumblr.com/" + m[1]
+    m = re.fullmatch(r"https?://(?:files\.)?yande\.re/image/([a-f0-9]{32}"
+                     r"(?:/[\w%.-]+)?\.(?:jpe?g|png|gif|webp))", source, re.ASCII)
+    if m:
+        return "Yande.re", "https://files.yande.re/image/" + m[1]
+    m = re.fullmatch(r"https?://(pic\.nijie\.net/\d+/nijie/[\w/-]+/illust/"
+                     r"[\w-]+\.(?:jpe?g|png|gif|webp))", source, re.ASCII)
+    if m:
+        return "Nijie", "https://" + m[1]
+
+
+@lru_cache(maxsize=2048)
+def attachment_ref(source):
+    """Build API requests from identifiers only, never from an arbitrary host."""
+    path = re.split(r"[?#]", source, 1)[0].rstrip("/")
+    m = re.fullmatch(r"https?://(?:img\d{1,3}|i[1-4])\.pixiv\.net/(?:img\d{1,3}/)?img/[\w-]+/"
+                     r"(\d+)(?:_big)?(?:_p(\d{1,4}))?\.(?:jpe?g|png|gif)", path, re.ASCII)
+    if m:
+        return "Pixiv", m[1], int(m[2] or 0)
+    m = re.fullmatch(r"https?://(?:www\.)?pixiv\.net/(?:[a-z]{2}/)?artworks/(\d+)", path, re.ASCII)
+    if m:
+        page = source.partition("#")[2]
+        return "Pixiv", m[1], int(page) if re.fullmatch("[0-9]{1,4}", page) else None
+    if re.fullmatch(r"https?://(?:www\.)?pixiv\.net/member_illust\.php", path):
+        ids = urllib.parse.parse_qs(urllib.parse.urlsplit(source).query).get("illust_id", [])
+        if len(ids) == 1 and re.fullmatch("[0-9]+", ids[0]):
+            return "Pixiv", ids[0], None
+    m = re.fullmatch(r"https?://(?:www\.bilibili\.com/opus|t\.bilibili\.com)/(\d+)", path, re.ASCII)
+    if m:
+        return "Bilibili", m[1], None
+    m = re.fullmatch(r"https?://pawoo\.net/@([\w.-]+)/(\d+)", path, re.ASCII)
+    if m:
+        return "Pawoo", m[2], m[1]
+
+
+def attachment_files(ref, *, cached_only=False):
+    name, ident, selector = ref
+    api, origin = {
+        "Pixiv": (f"https://www.pixiv.net/ajax/illust/{ident}/pages", "https://www.pixiv.net/"),
+        "Pawoo": (f"https://pawoo.net/api/v1/statuses/{ident}", "https://pawoo.net/"),
+        "Bilibili": (f"https://api.bilibili.com/x/polymer/web-dynamic/v1/detail?id={ident}",
+                      "https://www.bilibili.com/"),
+    }[name]
+
+    def fetch():
+        req = urllib.request.Request(api, headers={"User-Agent": UA, "Accept": "application/json",
+                                                   "Referer": origin})
+        with urllib.request.build_opener(_NoRedirect()).open(req, timeout=6) as r:
+            if r.status != 200 or "application/json" not in r.headers.get("Content-Type", ""):
+                return ()
+            data = json.loads(r.read(2 << 20))
+        files = []
+        if name == "Pixiv":
+            if data.get("error"):
+                return ()
+            for item in (data.get("body") or [])[:500]:
+                m = _PIXIV_PATH.fullmatch(item["urls"]["original"])
+                if m and m[2] == ident:
+                    files.append(("https://i.pximg.net/" + m[1], item.get("width"), item.get("height"), None))
+        elif name == "Bilibili":
+            if data.get("code") != 0:
+                return ()
+            item = data["data"]["item"]
+            if str(item["id_str"]) != ident:
+                return ()
+            draw = item["modules"]["module_dynamic"]["major"]["draw"]
+            for image in draw["items"][:32]:
+                url = image["src"].replace("http://", "https://", 1)
+                if re.fullmatch(r"https://i[0-2]\.hdslb\.com/bfs/(?:new_dyn|album)/[a-f0-9]+\.(?:png|jpe?g|webp|gif)", url):
+                    files.append((url, int(image["width"]), int(image["height"]), None))
+        else:
+            if (str(data["id"]) != ident or data["visibility"] != "public"
+                    or data["account"]["acct"].lower() != selector.lower()):
+                return ()
+            for image in data["media_attachments"][:8]:
+                url = image.get("url") or ""
+                if image["type"] == "image" and re.fullmatch(
+                        r"https://img\.pawoo\.net/media_attachments/files/(?:[0-9]+/)+original/[\w-]+\.(?:png|jpe?g|webp|gif)", url):
+                    dims = (image.get("meta") or {}).get("original") or {}
+                    files.append((url, dims.get("width"), dims.get("height"), None))
+        return tuple(files)
+
+    key = api + "#" + selector.lower() if name == "Pawoo" else api
+    files = _cached_lookup(key, fetch, cached_only)
+    if name == "Pixiv" and selector is not None:
+        return tuple(f for f in files if int(_PIXIV_PATH.fullmatch(f[0])[3]) == selector)
     return files
 
 
@@ -290,13 +418,19 @@ def source_copy(source, ext, w, h, *, cached_only=False):
     if not source:
         return None
     source = source.strip()
-    if _format(ext) in ("jpg", "png", "gif", "webp") and re.fullmatch(
-            r"https://i\.pximg\.net/img-original/img/(?:\d+/){6}\d+_p\d+"
-            r"\.(?:jpg|jpeg|png|gif|webp)(?:\?[^\s#\\]+)?", source, re.ASCII):
-        return "Pixiv", source
+    if _format(ext) in ("jpg", "png", "gif", "webp"):
+        direct = direct_image(source)
+        if direct:
+            return direct
+        ref = attachment_ref(source)
+        if ref:
+            files = matching_files(attachment_files(ref, cached_only=cached_only), ext, w, h)
+            if len(files) == 1:
+                return ref[0], files[0][0]
+            return None
     page = public_page(source)
     if page and ".fanbox.cc/" in page[0]:
-        files = fanbox_candidates(page, ext, w, h, cached_only=cached_only)
+        files = matching_files(fanbox_files(page, cached_only=cached_only), ext, w, h)
         if len(files) == 1:
             return "Fanbox", files[0][0]
     return None
@@ -326,7 +460,8 @@ _x_lock = threading.Lock()
 
 
 def supported_source(source):
-    return source.startswith(_MEDIA_PREFIXES) or bool(_X_STATUS.match(source) or public_page(source))
+    return source.startswith(_MEDIA_PREFIXES) or bool(
+        _X_STATUS.match(source) or public_page(source) or direct_image(source) or attachment_ref(source))
 
 
 def _x_attachments(m, cached_only=False):
@@ -471,11 +606,16 @@ def recover_source_media(post):
         url = (post.get("source") or "").strip()
         size = post.get("file_size")
         ext = _format(post.get("file_ext"))
+        direct = direct_image(url)
+        if direct:
+            url = direct[1]
         page = public_page(url) if post.get("resolve_page") else None
-        if page and ".fanbox.cc/" in page[0]:
-            files = fanbox_candidates(page, ext, post.get("width"), post.get("height"))
+        ref = attachment_ref(url) if post.get("resolve_page") else None
+        if ref or (page and ".fanbox.cc/" in page[0]):
+            available = attachment_files(ref) if ref else fanbox_files(page)
+            files = matching_files(available, ext, post.get("width"), post.get("height"))
             images = [u for u, _, _, n in files if not n or n == size][:32]
-            if len(files) != 1 or ext == "mp4":
+            if page and (len(files) != 1 or ext == "mp4"):
                 page_images(page)  # Cover for ambiguous albums or a video poster.
         elif page:
             images = page_images(page)
@@ -483,7 +623,8 @@ def recover_source_media(post):
                 return None
         if ext not in _MEDIA_TYPES or type(size) is not int or not 0 < size <= _MAX_SOURCE:
             return None
-        candidates = (u for u in images if _media_ext(urllib.parse.urlsplit(u)) == ext) if page else _source_urls(url, ext)
+        candidates = ((u for u in images if _media_ext(urllib.parse.urlsplit(u)) == ext)
+                      if page or ref else _source_urls(url, ext))
         for candidate in candidates:
             try:
                 data = _download_source_bytes(candidate, size, ext)

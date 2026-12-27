@@ -199,6 +199,95 @@ class SourceMediaTest(unittest.TestCase):
             self.assertIsNone(crawl.source_copy(url, "jpg", 1, 1))
         self.assertIsNone(crawl.source_copy(src, "mp4", 1, 1))
 
+    def test_direct_cdn_migration_uses_same_path_for_recovery_and_display(self):
+        pix = "/img-original/img/2016/07/11/01/17/31/57848849_p2.jpg"
+        tumblr = "/" + "a"*32 + "/tumblr_example_1280.png"
+        yande = "/image/" + "b"*32 + ".png"
+        nijie = "/03/nijie/18/21/187721/illust/267833_1_abc.jpg"
+        for src, provider, target in [
+                ("http://i2.pixiv.net"+pix, "Pixiv", "https://i.pximg.net"+pix),
+                ("http://24.media.tumblr.com"+tumblr, "Tumblr", "https://64.media.tumblr.com"+tumblr),
+                ("https://yande.re"+yande, "Yande.re", "https://files.yande.re"+yande),
+                ("http://pic.nijie.net"+nijie, "Nijie", "https://pic.nijie.net"+nijie)]:
+            ext = src[-3:]
+            with self.subTest(src=src):
+                self.assertTrue(crawl.supported_source(src))
+                self.assertEqual(crawl.source_copy(src, ext, 1, 1), (provider, target))
+                crawl.recover_source_media(dict(source=src, file_size=10, file_ext=ext, resolve_page=True))
+                self.assertEqual(self.fetch.call_args.args, (target, 10, ext))
+                self.assertIsNone(crawl.direct_image(src.replace(".net/", ".net@localhost/").replace(
+                    ".com/", ".com@localhost/").replace(".re/", ".re@localhost/")))
+        self.assertEqual(app.pixiv_artwork_url("http://i2.pixiv.net"+pix),
+                         "https://www.pixiv.net/artworks/57848849#2")
+
+    def test_pixiv_album_keeps_requested_page_and_reuses_lookup(self):
+        src = "http://i1.pixiv.net/img11/img/example/123_big_p10.jpg"
+        base = "https://i.pximg.net/img-original/img/2014/04/01/00/00/00/"
+        payload = dict(body=[dict(urls=dict(original=base+name),width=10,height=20)
+                             for name in ("123_p0.jpg", "123_p10.jpg", "789_p1.jpg")])
+        with patch("urllib.request.build_opener") as opener:
+            upstream = opener.return_value.open
+            upstream.return_value = public_response(json.dumps(payload).encode(), "application/json")
+            self.assertFalse(app.source_rendition(src,"jpg",10,20))
+            upstream.assert_not_called()
+            self.assertEqual(crawl.source_copy(src,"jpg",10,20), ("Pixiv",base+"123_p10.jpg"))
+            self.assertIsNone(crawl.source_copy("https://www.pixiv.net/en/artworks/123","jpg",10,20))
+            self.assertIsNone(crawl.source_copy("https://www.pixiv.net/artworks/123#1","jpg",10,20))
+            self.assertEqual(crawl.source_copy("http://img01.pixiv.net/img/abc/123.jpg","jpg",10,20),
+                             ("Pixiv",base+"123_p0.jpg"))
+            upstream.assert_called_once()
+            self.assertEqual(upstream.call_args.args[0].full_url,"https://www.pixiv.net/ajax/illust/123/pages")
+
+    def test_tumblr_public_cover_allows_only_same_post_slug(self):
+        src = "https://artist.tumblr.com/post/123"
+        url = "https://64.media.tumblr.com/" + "b"*32 + "/abc-123/s1280x1920/abc.jpg"
+        html = ('<meta property="og:image" content="'+url+'">').encode()
+        def redirect(location):
+            return urllib.error.HTTPError(src,301,"Moved",{"Location":location},None)
+        with patch("urllib.request.build_opener") as opener:
+            upstream = opener.return_value.open
+            upstream.side_effect = [redirect(src+"/title"), public_response(html)]
+            self.assertEqual(crawl.public_preview("https://www.tumblr.com/artist/123"),url)
+            self.assertEqual(upstream.call_args.args[0].full_url,src+"/title")
+            self.assertFalse(crawl.public_page(src)[2])
+            for dest in ["https://www.tumblr.com/login_required/artist/123",src+"/../456",src+"4/title"]:
+                crawl._page_cache.clear()
+                upstream.side_effect = [redirect(dest)]
+                self.assertIsNone(crawl.public_preview(src))
+
+    def test_bilibili_only_matches_attachments_of_requested_post(self):
+        src = "https://www.bilibili.com/opus/123"
+        url = "http://i0.hdslb.com/bfs/new_dyn/abc.gif"
+        images = [dict(src=url,width="1",height="1"),dict(src=url.replace("abc","def"),width="2",height="2"),
+                  dict(src=url.replace(".com/",".com.evil.org/"),width="1",height="1")]
+        modules = dict(module_dynamic=dict(major=dict(draw=dict(items=images))))
+        def response(ident, code=0):
+            data = dict(code=code, data=dict(item=dict(id_str=ident,modules=modules)))
+            return public_response(json.dumps(data).encode(),"application/json; charset=utf-8")
+        self.con.execute("UPDATE posts SET source=?", (src,))
+        with patch("urllib.request.build_opener") as opener:
+            upstream = opener.return_value.open
+            upstream.side_effect = [response("123"), response("123"), response("125",-352)]
+            self.assertEqual(search.recover_md5_lazy(self.con,1,src,cache=mc.store),DIGEST)
+            self.fetch.assert_called_once_with(url.replace("http:","https:"),len(GIF),"gif")
+            for ident in ("124","125"):
+                self.assertIsNone(crawl.source_copy("https://t.bilibili.com/"+ident,"gif",1,1))
+        self.assertEqual(self.media("original")[2],GIF)
+
+    def test_pawoo_public_local_attachment_only(self):
+        src = "https://pawoo.net/@test/123"
+        url = "https://img.pawoo.net/media_attachments/files/123/456/original/abc.jpg"
+        with patch("urllib.request.build_opener") as opener:
+            for visibility,user,target in [("private","test",url),("public","other",url),
+                                           ("public","test",url.replace("img.pawoo.net","localhost")),
+                                           ("public","test",url)]:
+                crawl._page_cache.clear()
+                data = dict(id="123",visibility=visibility,account=dict(acct=user),
+                            media_attachments=[dict(type="image",url=target)])
+                opener.return_value.open.return_value = public_response(json.dumps(data).encode(),"application/json")
+                expected = ("Pawoo",url) if (visibility,user,target)==("public","test",url) else None
+                self.assertEqual(crawl.source_copy(src,"jpg",1,1),expected)
+
     def test_fanbox_album_matches_dimensions_and_reuses_public_metadata(self):
         src = "https://www.fanbox.cc/@test-user/posts/123?ref=home"
         self.assertEqual(crawl.public_page(src)[0], "https://test-user.fanbox.cc/posts/123")

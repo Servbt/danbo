@@ -552,7 +552,7 @@ def recover_md5_lazy(con, post_id, source, now=None, *, cache=None, expected=Non
     src = source or ""
     is_x = ("twitter.com/" in src) or ("x.com/" in src) or ("twimg.com/" in src)
     import crawl
-    ttl = _X_RETRY_TTL if is_x or crawl.public_page(src) else _MD5_RETRY_TTL
+    ttl = _X_RETRY_TTL if is_x or crawl.public_page(src) or crawl.attachment_ref(src) else _MD5_RETRY_TTL
     key = (post_id, source, expected)
     last = _MD5_RETRY.get(key)
     if last is not None and now - last < ttl:

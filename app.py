@@ -210,7 +210,12 @@ def pixiv_artwork_url(src):
     hotlink check, not something a person wants to open. The artwork id and page
     are in the filename (333821_p0.gif -> /artworks/333821), so map it back.
     """
-    m = PIXIV_IMG.match((src or "").strip())
+    src = (src or "").strip()
+    ref = crawl.attachment_ref(src)
+    if ref and ref[0] == "Pixiv":
+        return "https://www.pixiv.net/artworks/" + ref[1] + (f"#{ref[2]}" if ref[2] else "")
+    direct = crawl.direct_image(src)
+    m = PIXIV_IMG.match(direct[1] if direct else src)
     if not m:
         return ""
     art, page = m.group(1), int(m.group(2))
@@ -453,8 +458,8 @@ def post_payload(con, r, favs, big=False, follows=None, light=False, priority=Fa
         # give the UI the artwork page instead so the link is worth clicking.
         "source_page": pixiv_artwork_url(r[10] or ""),
         **({"x_source": ur["x_source"]} if "x_source" in ur else {}),
-        **({"public_source": True} if crawl.public_page(source) or crawl.public_preview(source, cached_only=True)
-           or crawl.source_copy(source, r[3], r[5], r[6], cached_only=True) else {}),
+        **({"public_source": True} if crawl.public_page(source) or crawl.attachment_ref(source)
+           or crawl.direct_image(source) or crawl.public_preview(source, cached_only=True) else {}),
         **({"source_copy": ur["source_copy"]} if ur.get("source_copy") else {}),
         **({"public_preview": True} if ur.get("public_preview") else {}),
         "restored": restored, "recovery_candidate": marked, "checking": checking,
@@ -1594,7 +1599,7 @@ class H(BaseHTTPRequestHandler):
         # Display copies have their own cache key. They must never satisfy a
         # favorite archive check, even when the post and preview sizes agree.
         host = urllib.parse.urlsplit(url).netloc
-        if host not in (("i.pximg.net", "downloads.fanbox.cc") if source_copy else crawl._PUBLIC_HOSTS):
+        if host not in (crawl._COPY_HOSTS if source_copy else crawl._PUBLIC_HOSTS):
             return self._send(404, b"", "text/plain")
         stem = hashlib.sha256(("public:" + url).encode()).hexdigest()[:32]
         key = "preview-" + stem

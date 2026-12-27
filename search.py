@@ -566,7 +566,7 @@ def recover_md5_lazy(con, post_id, source, now=None, *, cache=None, expected=Non
         ext, size, w, h = row
         match = crawl.recover_source_media({"id": post_id, "source": source, "md5": expected,
                                           "file_ext": ext, "file_size": size, "resolve_page": True,
-                                          "width": w, "height": h})
+                                          "width": w, "height": h, "copy_cache": cache if not expected else None})
         if match:
             md5, data = match
             if expected:

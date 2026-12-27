@@ -225,11 +225,13 @@ class _PublicImages(HTMLParser):
             target[url] = None
 
 
-def _cached_lookup(url, fetch, cached_only):
+def _cached_lookup(url, fetch, cached_only, *, cache=None, ttl=1800):
     """Bounded, shared lookup for rows pointing at the same album."""
+    if cache is None:
+        cache = _page_cache
     def cached():
         with _page_lock:
-            hit = _page_cache.get(url)
+            hit = cache.get(url)
             if hit and hit[0] > time.monotonic():
                 return hit[1]
     images = cached()
@@ -244,9 +246,9 @@ def _cached_lookup(url, fetch, cached_only):
         except (OSError, HTTPException, ValueError, AssertionError, AttributeError, TypeError, KeyError, IndexError):
             images = ()
         with _page_lock:
-            _page_cache[url] = (time.monotonic() + (1800 if images else 60), images)
-            if len(_page_cache) > 512:
-                _page_cache.popitem(last=False)
+            cache[url] = (time.monotonic() + (ttl if images else 60), images)
+            if len(cache) > 512:
+                cache.popitem(last=False)
         return images
 
 
@@ -456,7 +458,6 @@ _X_STATUS = re.compile(r"^https?://(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxt
                        r"(?P<user>[A-Za-z0-9_]{1,15}|i/web)/status/(?P<id>\d+)"
                        r"(?:/(?:photo|video)/(?P<index>[1-4]))?(?=[/?#]|$)", re.I)
 _x_cache = OrderedDict()
-_x_lock = threading.Lock()
 
 
 def supported_source(source):
@@ -466,13 +467,11 @@ def supported_source(source):
 
 def _x_attachments(m, cached_only=False):
     """Keep attachment order, dimensions and posters, but never cache tweet text."""
+    return _cached_lookup(m["id"], lambda: _fetch_x(m), cached_only, cache=_x_cache, ttl=3600)
+
+
+def _fetch_x(m):
     key = m["id"]
-    with _x_lock:
-        hit = _x_cache.get(key)
-        if hit and time.monotonic() - hit[0] < 3600:
-            return hit[1]
-    if cached_only:
-        return ()
     user = "i" if m["user"] == "i/web" else m["user"]
     # A public status may return NOT_FOUND on one embed service while its
     # media still works. Both services are only used to discover CDN URLs.
@@ -500,10 +499,6 @@ def _x_attachments(m, cached_only=False):
                               item.get("width") or size.get("width"),
                               item.get("height") or size.get("height")))
             if items:
-                with _x_lock:
-                    _x_cache[key] = time.monotonic(), tuple(items)
-                    if len(_x_cache) > 512:
-                        _x_cache.popitem(last=False)
                 return tuple(items)
         except (OSError, ValueError, AttributeError, TypeError):
             continue
@@ -585,7 +580,11 @@ def _x_media_url(source, ext):
         return next(_source_urls(source, ext), None)
 
 
-def _download_source_bytes(url, size, ext):
+def preview_stem(url):
+    return hashlib.sha256(("public:" + url).encode()).hexdigest()[:32]
+
+
+def _download_source_bytes(url, size, ext, *, copy_cache=None):
     parts = urllib.parse.urlsplit(url)
     if (parts.scheme != "https" or parts.netloc not in _MEDIA_HOSTS
             or _media_ext(parts) != ext):
@@ -594,10 +593,26 @@ def _download_source_bytes(url, size, ext):
     with urllib.request.build_opener(_NoRedirect()).open(req, timeout=12) as r:
         mime = r.headers.get("Content-Type", "").partition(";")[0].strip().lower()
         length = r.headers.get("Content-Length")
-        if (r.status != 200 or mime not in (_MEDIA_TYPES[ext], "application/octet-stream")
-                or (length is not None and int(length) != size)):
+        if r.status != 200 or mime not in (_MEDIA_TYPES[ext], "application/octet-stream"):
             return None
-        return r.read(size + 1)
+        length = int(length) if length is not None else None
+        if length is not None and length != size and not copy_cache:
+            return None
+        # Leave very large changed files to the viewer instead of tying up
+        # the grid worker. Preserve the existing limit for exact originals.
+        limit = max(size, 8 << 20)
+        if copy_cache and mime == _MEDIA_TYPES[ext] and (length is None or 0 < length <= limit):
+            data = r.read((length or limit) + 1)
+            if len(data) > limit or (length is not None and len(data) != length):
+                return None
+            if len(data) != size and valid_media_bytes(data, ext, length or len(data)):
+                # Preserve a changed image in the display cache only. The next
+                # thumbnail request can use it without repeating this download.
+                stem = preview_stem(url)
+                copy_cache("preview-" + stem, "sample", stem, ext, data, mime)
+                return None
+            return data
+        return r.read(size + 1) if length in (None, size) else None
 
 
 def recover_source_media(post):
@@ -627,7 +642,10 @@ def recover_source_media(post):
                       if page or ref else _source_urls(url, ext))
         for candidate in candidates:
             try:
-                data = _download_source_bytes(candidate, size, ext)
+                if direct and post.get("copy_cache") and candidate == direct[1]:
+                    data = _download_source_bytes(candidate, size, ext, copy_cache=post["copy_cache"])
+                else:
+                    data = _download_source_bytes(candidate, size, ext)
             except urllib.error.HTTPError as e:
                 if e.code in (403, 404, 410):
                     continue

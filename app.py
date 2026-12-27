@@ -229,9 +229,12 @@ _totals = OrderedDict()
 _grid_lock = threading.Lock()
 _jobs = set()
 _waiting = OrderedDict()
-_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="grid")
+_grid_ready = threading.Condition(_grid_lock)
+_active_sites = {}
+_workers = ThreadPoolExecutor(max_workers=6, thread_name_prefix="grid")
+_viewer_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="viewer")
 _source_slots = threading.BoundedSemaphore(3)
-_source_locks = [threading.Lock() for _ in range(64)]
+_source_locks = [threading.Lock() for _ in range(1024)]
 
 
 def search_page(con, query, sort, page, per, anim, preview=None):
@@ -385,34 +388,57 @@ def source_rendition(source, ext, w, h, *, cached_only=True):
             "thumb360": "x-source" if poster else "", "thumb720": "x-source" if poster else ""}
 
 
+def _check_source(viewer=False):
+    with _grid_ready:
+        while True:
+            for pid, (source, site, urgent) in _waiting.items():
+                if urgent == viewer and (viewer or _active_sites.get(site, 0) < 4):
+                    break
+            else:
+                if not any(entry[2] == viewer for entry in _waiting.values()):
+                    return  # A viewer promoted an already queued grid check.
+                _grid_ready.wait()
+                continue
+            del _waiting[pid]
+            _active_sites[site] = _active_sites.get(site, 0) + 1
+            break
+    try:
+        with _source_locks[pid % len(_source_locks)]:
+            recovered = S.recover_md5_lazy(db(), pid, source, cache=MC.store)
+        if recovered:
+            with _grid_lock:
+                _pages.clear()
+    finally:
+        close_db()
+        with _grid_ready:
+            _jobs.discard(pid)
+            _active_sites[site] -= 1
+            if not _active_sites[site]:
+                del _active_sites[site]
+            _grid_ready.notify_all()
+
+
 def enqueue_source(pid, source, priority=False):
-    # One bounded queue per app. No network work on the response thread.
-    with _grid_lock:
+    with _grid_ready:
         if pid in _jobs:
-            if priority and pid in _waiting:
-                _waiting.move_to_end(pid, last=False)
-            return True
-        if len(_jobs) >= (68 if priority else 64):
+            if not priority or pid not in _waiting or _waiting[pid][2]:
+                return True
+        elif len(_jobs) >= (132 if priority else 128):
             return False
+        host = source_host(source)
+        site = host.rsplit(".", 2)[-2:] if host else []
+        site = ".".join(site)
+        if site in ("pixiv.net", "pximg.net"):
+            site = "pixiv"
+        elif site in ("twitter.com", "x.com", "fxtwitter.com", "vxtwitter.com"):
+            site = "x"
         _jobs.add(pid)
-        _waiting[pid] = source
+        _waiting[pid] = (source, site, priority)
         if priority:
             _waiting.move_to_end(pid, last=False)
-
-    def work():
-        with _grid_lock:
-            pid, source = _waiting.popitem(last=False)
-        try:
-            with _source_locks[pid % len(_source_locks)]:
-                recovered = S.recover_md5_lazy(db(), pid, source, cache=MC.store)
-            if recovered:
-                with _grid_lock:
-                    _pages.clear()
-        finally:
-            close_db()
-            with _grid_lock:
-                _jobs.discard(pid)
-    _workers.submit(work)
+        _grid_ready.notify_all()
+    pool = _viewer_worker if priority else _workers
+    pool.submit(lambda: _check_source(priority))
     return True
 
 
@@ -698,10 +724,12 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/grid-updates":
             ids = [int(i) for i in p.get("ids", [""])[0].split(",")[:100]
                    if re.fullmatch("[0-9]{1,16}", i)]
-            con = db()
             updates = []
-            with _grid_lock:
+            with _grid_ready:
+                if ids and p.get("wait") == ["1"]:
+                    _grid_ready.wait_for(lambda: not _jobs.issuperset(ids), timeout=1.5)
                 pending = _jobs.intersection(ids)
+            con = db()
             for pid in ids:
                 if pid in pending:
                     continue  # The hash can be committed just before the original is cached.
@@ -1601,7 +1629,7 @@ class H(BaseHTTPRequestHandler):
         host = urllib.parse.urlsplit(url).netloc
         if host not in (crawl._COPY_HOSTS if source_copy else crawl._PUBLIC_HOSTS):
             return self._send(404, b"", "text/plain")
-        stem = hashlib.sha256(("public:" + url).encode()).hexdigest()[:32]
+        stem = crawl.preview_stem(url)
         key = "preview-" + stem
         kind = "sample" if source_copy else "thumb720"
         def serve(path):

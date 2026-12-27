@@ -20,6 +20,7 @@ import zlib
 
 import app
 import crawl
+from crawl import _download_source_bytes as real_download
 import favorite_store as fs
 import mediacache as mc
 import search
@@ -146,6 +147,7 @@ class SourceMediaTest(unittest.TestCase):
     def test_viewer_promotes_existing_job_without_duplicating_it(self):
         jobs = []
         with patch.object(app._workers, "submit", side_effect=jobs.append), \
+             patch.object(app._viewer_worker, "submit", side_effect=lambda job: jobs.insert(0,job)), \
              patch.object(search, "recover_md5_lazy", return_value=None) as recover:
             app.enqueue_source(1, SOURCE)
             app.enqueue_source(2, SOURCE)
@@ -153,6 +155,51 @@ class SourceMediaTest(unittest.TestCase):
             for job in jobs:
                 job()
             self.assertEqual([call.args[1] for call in recover.call_args_list], [2, 1])
+
+    def test_busy_grid_reserves_viewer_and_wakes_waiting_client(self):
+        release = threading.Event()
+        full = threading.Event()
+        opened = threading.Event()
+        started = []
+        def check(con,pid,src,**kwargs):
+            if pid == 1:
+                opened.set()
+                return
+            started.append(pid)
+            if len(started) == 6:
+                full.set()
+            release.wait(4)
+        with patch.object(search, "recover_md5_lazy", side_effect=check):
+            try:
+                for pid in range(2,8):
+                    app.enqueue_source(pid,SOURCE if pid < 6 else "https://x.com/user/status/1")
+                self.assertTrue(full.wait(2))
+                app.enqueue_source(1,SOURCE)
+                app.enqueue_source(1,SOURCE,priority=True)
+                self.assertTrue(opened.wait(1))
+                with ThreadPoolExecutor(1) as pool:
+                    waiting = pool.submit(self.get,"/api/grid-updates?ids=2&wait=1")
+                    time.sleep(.08)
+                    self.assertFalse(waiting.done())
+                    release.set()
+                    self.assertEqual(json.loads(waiting.result(timeout=1)[2])["pending"],[])
+            finally:
+                release.set()
+                with app._grid_ready:
+                    self.assertTrue(app._grid_ready.wait_for(lambda: not app._jobs,timeout=2))
+
+    def test_changed_direct_image_reuses_first_download_without_archiving(self):
+        src = "https://i.pximg.net/img-original/img/2019/02/20/21/01/16/123_p0.gif"
+        self.con.execute("UPDATE posts SET source=?,size=100", (src,))
+        self.fetch.side_effect = real_download
+        with patch("urllib.request.build_opener") as opener:
+            upstream = opener.return_value.open
+            upstream.return_value = public_response(GIF, "image/gif")
+            self.assertIsNone(search.recover_md5_lazy(self.con,1,src,cache=mc.store))
+            self.assertEqual(self.get("/img?id=1&c=original&u=source-copy")[2],GIF)
+            upstream.assert_called_once()
+        self.assertIsNone(mc.local_path(1,"original"))
+        self.assertIsNone(self.con.execute("SELECT md5 FROM posts").fetchone()[0])
 
     def test_plurk_matches_second_attachment_and_shares_album_lookup(self):
         src = "https://www.plurk.com/p/abc123"
@@ -479,6 +526,16 @@ class SourceMediaTest(unittest.TestCase):
 
 
 class AttachmentsTest(unittest.TestCase):
+    def test_concurrent_status_checks_share_one_lookup_even_on_failure(self):
+        def slow(m):
+            time.sleep(.05)
+            return ()
+        with patch.object(crawl,"_x_cache",{}), patch.object(crawl,"_fetch_x",side_effect=slow) as fetch:
+            with ThreadPoolExecutor(4) as pool:
+                results = list(pool.map(crawl._x_media_url,["https://x.com/user/status/1"]*4,["jpg"]*4))
+            self.assertEqual(results,[None]*4)
+            fetch.assert_called_once()
+
     def test_display_copy_requires_unambiguous_attachment_and_safe_hosts(self):
         src = "https://x.com/example/status/123"
         a = "https://pbs.twimg.com/media/a.jpg"

@@ -479,6 +479,22 @@ class SourceMediaTest(unittest.TestCase):
             upstream.return_value = response()
             self.assertIsNone(crawl.source_copy(src,"jpg",1,1,size=456))
 
+    def test_nijie_link_is_specific_and_does_not_start_source_fetch(self):
+        src = "http://nijie.info/view.php?id=123"
+        self.con.execute("UPDATE posts SET source=?", (src,))
+        with patch.object(app,"enqueue_source") as queue:
+            post = json.loads(self.get("/api/post?id=1")[2])
+            self.assertEqual(post["source_page"], "https://nijie.info/view.php?id=123")
+            self.assertTrue(post["source_safe"] and post["unsupported_source"])
+            self.assertFalse(post["checking"] or post["original"])
+            queue.assert_not_called()
+        self.assertFalse(app.source_safe(src, ["bad_link"]))
+        for url in (src+"&redirect=foo",src.replace("info/", "info.example.org/"),
+                    src.replace("info/", "info@localhost/"),"https://nijie.info/",
+                    "https://baraag.net/@user/123"):
+            self.assertFalse(app.source_safe(url))
+            self.assertFalse(app.nijie_page(url))
+
     def test_torot_public_cover_requires_matching_post(self):
         src = "https://torot.net/log/123"
         url = "https://torot.net/images/thumb_l_image_123_2.jpg"

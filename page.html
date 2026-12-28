@@ -2453,7 +2453,13 @@ function showRecovery({data,failed,post}){
  box.textContent=data.message||'Original unavailable.';
  if(post.unsupported_source && postUnavailable(post)){
   const src=(post.source||'').trim();
-  if(!/^https?:\/\/[^\s/]+/i.test(src)){
+  if(['baraag.net','www.baraag.net','media.baraag.net'].includes(post.source_host)){
+   box.textContent='Baraag’s post service is unavailable. The gallery couldn’t retrieve this file.';
+  }else if(post.source_page?.startsWith('https://nijie.info/view.php?id=')){
+   box.textContent=post.source_safe
+    ?'Nijie requires age confirmation on its site. The gallery can’t retrieve this image automatically.'
+    :'Danbooru flagged this Nijie link as broken.';
+  }else if(!/^https?:\/\/[^\s/]+/i.test(src)){
    box.textContent='The source is a note or an unrecognized address.';
    const note=document.createElement('small');
    note.textContent=src;
@@ -2650,7 +2656,7 @@ vtags.querySelectorAll('.tag').forEach(b=>{
     behind a hotlink check. The payload now carries the artwork page for those, so
     link there and label it Pixiv rather than showing the raw CDN hostname. */
  const _srcHref=p.source_page||p.source;
- const _srcLabel=p.source_page?'Pixiv':p.source_host;
+ const _srcLabel=p.source_page?.startsWith('https://nijie.info/view.php?id=')?'Open on Nijie':p.source_page?'Pixiv':p.source_host;
  const srcLink=p.source_safe
   ? `<a href="${esc(_srcHref)}" target="_blank" rel="noopener noreferrer">${esc(_srcLabel)} ↗</a>`
   : p.source_host?`<span class="srchost">${esc(p.source_host)}</span>`:'';

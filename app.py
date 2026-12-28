@@ -186,6 +186,13 @@ SAFE_SOURCE_HOSTS = (
 )
 
 
+def nijie_page(src):
+    """Link only to a specific work. Leave age confirmation to the site."""
+    match = re.fullmatch(r"https?://(?:www\.)?nijie\.info/view\.php\?id=([1-9][0-9]{0,15})",
+                         (src or "").strip())
+    return "https://nijie.info/view.php?id=" + match[1] if match else ""
+
+
 def source_safe(src, tags=None):
     """True only when the host is allowlisted AND Danbooru hasn't flagged it.
 
@@ -199,7 +206,7 @@ def source_safe(src, tags=None):
         if bad.intersection(tags):
             return False
     h = source_host(src)
-    if crawl.public_page(src) or crawl.public_preview(src, cached_only=True):
+    if nijie_page(src) or crawl.public_page(src) or crawl.public_preview(src, cached_only=True):
         return True
     return bool(h) and any(h == d or h.endswith("." + d) for d in SAFE_SOURCE_HOSTS)
 
@@ -569,7 +576,7 @@ def post_payload(con, r, favs, big=False, follows=None, light=False, priority=Fa
         "source_safe": source_safe(r[10] or "", tags),
         # PIXIV-SOURCE-LINK-PAYLOAD: when the source is a bare Pixiv CDN image,
         # give the UI the artwork page instead so the link is worth clicking.
-        "source_page": pixiv_artwork_url(r[10] or ""),
+        "source_page": pixiv_artwork_url(source) or nijie_page(source),
         **({"x_source": ur["x_source"]} if "x_source" in ur else {}),
         **({"audit_status": ur["audit_status"]} if "audit_status" in ur else {}),
         **({"public_source": True} if crawl.public_page(source) or crawl.attachment_ref(source)

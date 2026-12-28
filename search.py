@@ -184,6 +184,8 @@ def walk_order(con, tags, neg, expr, order, order_sql, need, posts):
     for name in names:
         share *= part[name] if name in tags else 1-part[name]
     budget = min(part[name] for name in tags) * posts * RANK_SECONDS / 3
+    if order != "score":
+        budget *= 2                    # ranking by date takes twice as long
     if not share or need / share * LOOKUP_SECONDS > budget:
         return None
     # Twice what was asked for, so scrolling on does not start over every page.

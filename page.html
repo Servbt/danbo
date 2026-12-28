@@ -1468,6 +1468,8 @@ async function openFromTile(p, list){
  posts = L;
  curIdx = i;
  renderView();                    // paint immediately with what we have
+ markLeaving();
+ noteView();
  if(!isRemotePost(p))await hydratePost(p);
  if(viewerPost===p&&view.classList.contains('open'))renderView();
 }
@@ -2183,15 +2185,25 @@ function dayName(ts){
  * Model: push one entry per user-visible state transition; on popstate, restore
  * that entry WITHOUT pushing again (restoring=true guards against a loop).
  *
- * Deliberately NOT pushed:
- *   - paging between posts in the viewer (step) — otherwise Back would walk
- *     through dozens of images before closing the viewer, which is annoying;
- *     instead the viewer is a single history entry.
- *   - autocomplete picks, input typing, and lazy-load scrolling.
+ * VIEW-TRAIL: every post you look at is an entry of its own, so Back (or a swipe
+ * back on a phone) goes to the post you saw before this one, and only then to the
+ * gallery. The viewer's own close button, Escape and a tap beside the picture
+ * still go straight to the gallery, however many posts deep you are.
+ *
+ * Deliberately NOT pushed: autocomplete picks, input typing, lazy-load scrolling.
  * ------------------------------------------------------------------------- */
 
 let restoring = false;        // true while applying a popstate
-let navDepth = 0;             // entries this page has pushed
+/* Browsers keep about 50 entries and drop the oldest, which would be the gallery
+   itself. So a trail stops growing at TRAIL_MAX: from there the entries stay and
+   the posts move down through them, which is why an entry looks its post up by
+   position instead of relying on the one it was made with. */
+const TRAIL_MAX = 40;
+const GLANCE_MS = 250;        // flicked past faster than this is not "viewed"
+const trails = new Map();     // trail id -> [{id, ctx}], oldest first
+let trail = null;             // {id, at}: this entry's trail and 1-based position
+let viewedAt = 0;
+const viewedPosts = new Map(), viewTops = new Map();   // by post id
 let restoreTurn = 0;          // a second Back overtakes one still loading
 let leaving = false;          // this entry's scroll position is already saved
 const priorState = history.state;   // survives a reload
@@ -2220,9 +2232,16 @@ function navState(extra) {
     noai: noAI,
     gone: hideGone,
     src: src,
-    open: view.classList.contains('open') ? (posts[curIdx] && posts[curIdx].id) : null,
+    open: null,
     ctx: activeCtx || '_main',
+    trail: null,
   };
+  if (view.classList.contains('open') && posts[curIdx]) {
+    base.open = posts[curIdx].id;
+    base.y = Math.round(scrollY);      // the gallery underneath, for a reload
+    base.pages = page;
+    if (trail) base.trail = {...trail, posts: trails.get(trail.id)};
+  }
   return Object.assign(base, extra || {});
 }
 
@@ -2244,14 +2263,94 @@ function navReplace(extra) {
 function navPush(extra) {
   if (restoring) return;
   leaving = false;
+  if (!view.classList.contains('open')) trail = null;
   const next = navState(extra), now = history.state;
   // NAV-ONCE: switching tab pushed one entry for the tab and a second, identical
   // one when its posts arrived, so the first Back appeared to do nothing.
   if (now && Object.keys(next).every(k => now[k] === next[k])) return;
   try {
     history.pushState(next, '');
-    navDepth++;
   } catch (e) {}
+}
+
+/* Where a history entry sits in its trail. */
+function trailOf(st) {
+  if (st?.open == null) return null;
+  // an entry from before trails existed: one post, straight on top of the gallery
+  const t = st.trail || {id: 'old:' + st.open, at: 1, posts: [{id: st.open, ctx: st.ctx}]};
+  if (!trails.has(t.id)) trails.set(t.id, t.posts);
+  return {id: t.id, at: t.at};
+}
+
+/* The post on screen has just been opened or paged to: add it to the trail. */
+function noteView() {
+  if (restoring || !posts[curIdx]) return;
+  const p = posts[curIdx], now = Date.now();
+  const glance = now - viewedAt < GLANCE_MS;
+  viewedAt = now;
+  leaving = false;
+  viewedPosts.set(p.id, p);
+  const at = trail ? trail.at : 0;
+  const seen = trail ? trails.get(trail.id).slice(0, at) : [];
+  const item = {id: p.id, ctx: activeCtx || '_main'};
+  // the same post again, or one that only flashed by: this entry is reused
+  const same = at > 0 && seen[at - 1].id === p.id;
+  const reuse = same || (at > 0 && glance && seen[at - 2]?.id !== p.id);
+  if (reuse) seen.pop();
+  seen.push(item);
+  trail = {id: trail ? trail.id : now.toString(36), at: reuse ? at : at + 1};
+  trails.set(trail.id, seen);
+  if (!reuse && trail.at <= TRAIL_MAX) {
+    try { history.pushState(navState(), ''); return; } catch (e) {}   // Safari limits the rate
+  }
+  if (!reuse) {
+    // no new entry: everything moves down one, the oldest post drops off
+    trail.at = at;
+    seen.shift();
+  }
+  navReplace();
+}
+
+/* Open the post a history entry stands for, wherever it can still be found. */
+async function reopen(st, turn) {
+  const item = trails.get(trail.id)[trail.at - 1] || {id: st.open, ctx: st.ctx};
+  const has = l => l?.some(p => p.id === item.id);
+  let ctx = has(viewPosts[item.ctx]) ? item.ctx : '_main';
+  if (!has(viewPosts[ctx])) {
+    /* NAV-ORPHAN-VIEW: the list no longer holds it (a random sort, a reload in
+       the middle of related posts), so show it on its own. */
+    const p = viewedPosts.get(item.id) || await api('/api/post?id=' + encodeURIComponent(item.id)).catch(() => null);
+    if (turn !== restoreTurn) return;
+    if (!p?.id) {
+      // Gone for good. Never leave an empty viewer open: it swallows every tap.
+      if (view.classList.contains('open')) closeView('noHistory');
+      restoring = false;
+      history.go(-trail.at);
+      return;
+    }
+    ctx = 'alone:' + p.id;
+    viewPosts[ctx] = [p];
+  }
+  activeCtx = ctx;
+  // keep the grid reachable: `posts` is swapped back on close
+  posts = viewPosts[ctx];
+  curIdx = posts.findIndex(p => p.id === item.id);
+  const current = posts[curIdx], area = view.querySelector('.scrollarea');
+  viewedPosts.set(current.id, current);
+  viewedAt = Date.now();
+  renderView();
+  // back to the same place on its page, such as the related post you tapped
+  const top = viewTops.get(current.id) || 0;
+  area.scrollTop = top;
+  const landed = area.scrollTop;
+  // From here on a swipe is the user's own and has to be recorded.
+  restoring = false;
+  navReplace();
+  if (!isRemotePost(current)) await hydratePost(current);
+  if (viewerPost === current && view.classList.contains('open')) {
+    renderView();
+    if (area.scrollTop === landed) area.scrollTop = top;
+  }
 }
 
 /* Restore a state captured in a history entry. */
@@ -2260,6 +2359,7 @@ async function navRestore(st) {
   const turn = ++restoreTurn;
   restoring = true;
   leaving = false;
+  trail = trailOf(st);
   let job = null, moved = false;
   try {
     // close the viewer if this entry was taken from the grid
@@ -2305,29 +2405,7 @@ async function navRestore(st) {
       }
       scrollTo(0, st.y);
     }
-    // re-open the post if this entry had one.
-    // A rec-context entry must not overwrite the grid list: prefer the stored
-    // rec list by id, and never assign it to `posts` permanently.
-    if (st.open) {
-      const isRec = typeof st.ctx === 'string' && st.ctx.indexOf('rec:') === 0;
-      const list = viewPosts[st.ctx] || posts;
-      const idx = list.findIndex(p => p.id === st.open);
-      if (idx >= 0) {
-        activeCtx = st.ctx;
-        // keep the grid reachable: `posts` is swapped back on close
-        posts = list;
-        curIdx = idx;
-        renderView();
-        const current=posts[curIdx];
-        if(!isRemotePost(current))await hydratePost(current);
-        if(viewerPost===current&&view.classList.contains('open'))renderView();
-      } else {
-        /* NAV-ORPHAN-VIEW: the entry names a post that is not in the restored
-           list, so the viewer would stay open with nothing in it -- a
-           full-screen overlay that swallows every tap. Close it instead. */
-        if (view.classList.contains('open')) closeView('noHistory');
-      }
-    }
+    if (trail) await reopen(st, turn);
   } finally {
     if (turn === restoreTurn) restoring = false;
     /* NAV-UNSTICK: if the overlay is open but nothing is rendered in it, the
@@ -2342,8 +2420,9 @@ window.addEventListener('popstate', e => {
   navRestore(e.state);
 });
 
-/* Seed the initial entry so the first Back has somewhere to land. */
-navReplace();
+/* Seed the initial entry so the first Back has somewhere to land. After a reload
+   it already describes what to bring back, so leave it until that is done. */
+if (!priorState) navReplace();
 
 /* -------------------------------------------------------------------------- */
 /* ---------------- tabs ---------------- */
@@ -2545,9 +2624,9 @@ async function openView(id,ctx){
  // keyed on a local post id, so neither may run for them.
  const current=posts[curIdx];
  renderView();
- // opening a post is Back-able: Back closes the viewer, not the site
+ // opening a post is Back-able: Back returns to what you were looking at
  markLeaving();
- navPush({open:id, ctx:activeCtx});
+ noteView();
  if(!isRemotePost(current)){
   // Grid payloads are light (no tags) — hydrate before the tag section can paint
   await hydratePost(current);
@@ -2607,6 +2686,9 @@ function autoplayVideo(v){
 }
 
 let viewerOpener=null, viewerPost=null;
+function keepViewTop(){
+ if(viewerPost)viewTops.set(viewerPost.id,view.querySelector('.scrollarea').scrollTop);
+}
 function showViewer(p){
  if(!view.classList.contains('open')){
   viewerOpener=document.activeElement;
@@ -2617,7 +2699,10 @@ function showViewer(p){
   document.documentElement.classList.add('viewing');
   $('vclose').focus({preventScroll:true});
  }
- if(viewerPost?.id!==p.id) view.querySelector('.scrollarea').scrollTop=0;
+ if(viewerPost?.id!==p.id){
+  keepViewTop();
+  view.querySelector('.scrollarea').scrollTop=0;
+ }
  viewerPost=p;
 }
 
@@ -3098,15 +3183,10 @@ $('vtitle').addEventListener('click',ev=>{
 function searchTag(query){
  /* TAG-RESET-FILTERS: a tag click starts a fresh browse, so it drops the
     filters carried over from the previous search and sorts by newest id.
-    The entry is pushed BEFORE the reset so Back restores the previous
-    filters rather than the reset ones.
-    TAG-ENTRY-CLOSED: the pushed entry records open:null, so Back lands on the
-    grid with the old filters. Without this the entry inherited the open
-    post and Back re-opened the viewer over the whole page, which made every
-    tap land on the invisible overlay. */
- closeView('noHistory');
- navPush();
+    The post's own entry already holds the previous search and filters, and the
+    results get theirs when they arrive, so Back returns to this post. */
  markLeaving();
+ closeView('noHistory');
  setQueryToTag(query);
  showTab('search', true);    // no extra push beyond the search below
  sortEl.value='id';
@@ -3222,13 +3302,14 @@ function wireElsewhere(){
   a.onclick=ev=>{
    ev.preventDefault();
    const tag=a.dataset.tag;
+   markLeaving();
    closeView('noHistory');
    setSrc('rule34', true);       // quiet: we start the search ourselves
    showTab('home', true);
    q.value = tag;
    closeSuggestions();
    posts=[]; ids.clear();
-   run(true, true);
+   run(true);                    // an entry of its own, so Back returns to the post
   };
  });
 }
@@ -3348,6 +3429,7 @@ function restoreMainGrid(){
 
 function closeView(noHistory){
  fsclose();                        // Back can close both at once
+ keepViewTop();
  const last=viewerPost, opener=viewerOpener;
  clearViewerImage(vimg);
  const video=$('vstage').querySelector('video');
@@ -3362,10 +3444,8 @@ function closeView(noHistory){
  if(curIdx<0)return;
  const hasViewerEntry=history.state?.open!=null;
  restoreMainGrid();
- if(!noHistory&&!restoring&&navDepth>0&&hasViewerEntry){
-  navDepth--;
-  try{history.back()}catch(e){}
- }else if(!noHistory&&!restoring&&hasViewerEntry)navReplace();   // reopened by a reload
+ // One step to the gallery, past every post on the way.
+ if(!noHistory&&!restoring&&hasViewerEntry&&trail)history.go(-trail.at);
 }
 /* RETURN-TO-CARD: after paging, come back to the post you ended on rather than
    the one you started from, and point it out. */
@@ -3415,6 +3495,7 @@ async function step(d){
  curIdx=n;
  const p=posts[curIdx];
  renderView();
+ noteView();
  if(!isRemotePost(p))await hydratePost(p);
  if(viewerPost===p&&view.classList.contains('open'))renderView();
 }
@@ -3495,9 +3576,12 @@ $('vcopy').addEventListener('click',async()=>{
  }
  toast(ok?'Link copied':'Couldn’t copy. The link is '+link,{bad:!ok});
 });
+/* EDGE-SWIPE: phones go back when you swipe in from the edge of the screen. A
+   swipe that starts there must not turn the page as well. */
+const atScreenEdge=t=>t.clientX<24||t.clientX>innerWidth-24;
 let swipeStart=null;
 $('vstage').addEventListener('touchstart',e=>{
- swipeStart=e.touches.length===1&&!e.target.closest('button,video')?e.touches[0]:null;
+ swipeStart=e.touches.length===1&&!e.target.closest('button,video')&&!atScreenEdge(e.touches[0])?e.touches[0]:null;
 },{passive:true});
 $('vstage').addEventListener('touchend',e=>{
  if(!swipeStart)return;
@@ -3669,7 +3753,7 @@ tapGestures.attach(fsimg, fsclose,
    continuous drag pages repeatedly. SWIPE_PX is smaller than the viewer's 60px
    because full screen is where fast browsing happens. */
 const FS_SWIPE_PX=42;
-let fsStart=null, fsFired=false, fsLastStep=0;
+let fsStart=null, fsFired=false, fsEdge=false, fsLastStep=0;
 
 /* FS-ZOOM-PAN
  * -----------
@@ -3729,6 +3813,7 @@ fsview.addEventListener('touchstart',e=>{
  if(e.touches.length!==1){ fsStart=null; return; }
  fsStart={x:e.touches[0].clientX, y:e.touches[0].clientY,
           panX:fsPanX, panY:fsPanY, scale:fsScale};
+ fsEdge=atScreenEdge(e.touches[0]);
  fsFired=false;
  // Once zoomed, a drag pans. At scale 1 the first few pixels decide: down or up
  // zooms, sideways pages. This used to commit to zoom before the finger moved,
@@ -3778,7 +3863,7 @@ fsview.addEventListener('touchmove',e=>{
  }
 
  // ---- scale 1, horizontal: page to the next/previous post ----
- if(Math.abs(dx)<FS_SWIPE_PX || Math.abs(dx)<1.6*Math.abs(dy)) return;
+ if(fsEdge || Math.abs(dx)<FS_SWIPE_PX || Math.abs(dx)<1.6*Math.abs(dy)) return;
  // FS-SWIPE-COOLDOWN: a long drag re-arms every 42px, which on a wide screen
  // could rip through a dozen images. A short gate keeps it quick but stops one
  // careless drag from overshooting far past what was intended.

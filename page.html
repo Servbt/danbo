@@ -180,10 +180,12 @@ button.pill[aria-pressed="true"]::before{content:'';width:7px;height:7px;border-
 #followsec .follow-inner{display:flex;align-items:center;gap:14px;padding:9px 0;border-top:1px solid var(--edge)}
 #followsec .followbar{flex:1;min-width:0}
 .more{border:0;padding:7px 0 7px 4px;background:none;color:var(--acc);font-weight:600;cursor:pointer}
-.fchip{flex:0 0 auto;display:inline-flex;align-items:center;gap:7px;background:var(--card);color:var(--fg);
-  border:1px solid var(--edge);border-radius:4px;padding:4px 9px;cursor:pointer;font-size:12px}
+.fchip{flex:0 0 auto;display:inline-flex;align-items:center;gap:10px;background:var(--card);color:var(--fg);
+  border:1px solid var(--edge);border-radius:6px;padding:7px 13px;cursor:pointer;font-size:14px}
 .fchip:hover{border-color:var(--acc)}
-.fchip img{width:23px;height:23px;border-radius:2px;object-fit:cover}
+/* FOLLOW-CHIP-BIG: the cover was a 23px sliver, too small to recognise an artist
+   by. 46px makes the chip read as a picture of the artist, not a text label. */
+.fchip img{width:46px;height:46px;border-radius:4px;object-fit:cover}
 .fchip .k{color:var(--dim);font-size:11px}
 #fplist{display:flex;flex-wrap:wrap;overflow:visible}
 #fplist:not(:empty){padding-top:16px;border-top:1px solid var(--edge)}

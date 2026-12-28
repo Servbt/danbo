@@ -685,21 +685,54 @@ def _cover_worker():
             COVER_WAKE.clear()
             continue
         try:
-            con = db()
-            if True:
-                row = con.execute(
-                    "SELECT md5, ext, w, h FROM posts p WHERE "
-                    "EXISTS(SELECT 1 FROM posts_fts f WHERE f.rowid=p.id "
-                    "       AND posts_fts MATCH ?) "
-                    "ORDER BY p.id DESC LIMIT 1",
-                    (f'"{name}"',)).fetchone()
+            # FOLLOW-COVER-CONN: a fresh connection per item. The thread-local
+            # connection was being closed underneath the worker ("Cannot operate
+            # on a closed database"), which silently killed every cover.
+            con = sqlite3.connect(DB, timeout=60, isolation_level=None)
+            try:
+                # FOLLOW-COVER-FAVS: prefer a post the owner actually favourited
+                # that carries this tag -- a familiar image identifies the artist
+                # better than whatever happened to be uploaded most recently.
+                # Favourites are ~1,900 rows, so read them once and match in
+                # Python; a LIKE join against the 12M-row posts table took
+                # minutes and timed out.
                 thumb = ""
-                if row:
-                    thumb = (S.urls(row[0], row[1], row[2], row[3]) or {}).get("thumb360", "")
+                try:
+                    # FOLLOW-COVER-FAVS: read the favourite ids first, then fetch
+                    # just those posts by primary key. Joining favorites to posts
+                    # with a LIKE ran for minutes because SQLite scanned posts
+                    # first; this is ~0.5s for the whole set.
+                    ids = [r[0] for r in con.execute(
+                        "SELECT post_id FROM favorites").fetchall()]
+                    favs = []
+                    if ids:
+                        q = ("SELECT id, md5, ext, w, h, tags FROM posts WHERE id IN ("
+                             + ",".join("?" * len(ids)) + ")")
+                        for r in con.execute(q, ids):
+                            if name in (r[5] or "").split():
+                                favs.append(r)
+                except Exception:
+                    favs = []
+                if favs:
+                    # Randomised per artist so the strip does not look static,
+                    # but stable within a page load.
+                    pick = random.choice(favs)
+                    thumb = (S.urls(pick[1], pick[2], pick[3], pick[4]) or {}).get("thumb360", "")
+                if not thumb:
+                    row = con.execute(
+                        "SELECT md5, ext, w, h FROM posts p WHERE "
+                        "EXISTS(SELECT 1 FROM posts_fts f WHERE f.rowid=p.id "
+                        "       AND posts_fts MATCH ?) "
+                        "ORDER BY p.id DESC LIMIT 1",
+                        (f'"{name}"',)).fetchone()
+                    if row:
+                        thumb = (S.urls(row[0], row[1], row[2], row[3]) or {}).get("thumb360", "")
                 con.execute(
                     "INSERT INTO follow_cover(name, thumb, updated) VALUES(?,?,?) "
                     "ON CONFLICT(name) DO UPDATE SET thumb=excluded.thumb, updated=excluded.updated",
                     (name, thumb, int(time.time())))
+            finally:
+                con.close()
         except Exception as e:
             print(f"cover worker {name!r} failed: {e}", flush=True)
 
@@ -1416,12 +1449,20 @@ class H(BaseHTTPRequestHandler):
                             # made every refresh crawl. Covers are decorative, so
                             # they come from a cache and are filled in the
                             # background — startup never waits on a search.
+                            # FOLLOW-COVER-TTL: covers are now a random favourite
+                            # per artist, so a permanent cache would freeze the
+                            # first pick forever. Expire after an hour and let
+                            # the worker choose again.
                             cached = con.execute(
-                                "SELECT thumb FROM follow_cover WHERE name=?",
+                                "SELECT thumb, updated FROM follow_cover WHERE name=?",
                                 (it["name"],)).fetchone()
-                            if cached and cached[0]:
+                            fresh = (cached and cached[0]
+                                     and (time.time() - (cached[1] or 0)) < 3600)
+                            if fresh:
                                 it["cover"] = cached[0]
                             else:
+                                if cached and cached[0]:
+                                    it["cover"] = cached[0]   # show the old one while refreshing
                                 with COVER_LOCK:
                                     COVER_QUEUE.add(it["name"])
                                 COVER_WAKE.set()

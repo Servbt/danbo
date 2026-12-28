@@ -168,6 +168,10 @@ class MediaTest(unittest.TestCase):
             again = con.getresponse()
             again.read()
             self.assertEqual(again.status, status)
+        con.request("GET", "/?k=t", headers={"Accept-Encoding": "gzip"})
+        packed = con.getresponse()
+        self.assertEqual(packed.headers["Content-Encoding"], "gzip")
+        self.assertEqual(zlib.decompress(packed.read(), 31).decode(), app.page_html())
 
 
 class SearchTest(unittest.TestCase):
@@ -217,7 +221,7 @@ class SearchTest(unittest.TestCase):
                     self.assertEqual([r[0] for r in rows], expected[page*20:page*20+20], (tag, sort, page))
 
     def test_common_tag_is_found_without_ranking_every_match(self):
-        with patch.dict(search.WALKED, score=("idx_posts_score", 24)):
+        with patch.object(search, "RANK_SECONDS", 1):
             ahead = {}
             rows = search.search(self.con, "everywhere", "score", 0, 20, ahead=ahead, posts=self.POSTS)[0]
             self.assertEqual([r[0] for r in rows], self.full("everywhere", "score DESC,id DESC")[:20])
@@ -225,9 +229,17 @@ class SearchTest(unittest.TestCase):
 
     def test_wrong_estimate_falls_back_to_ranking(self):
         self.con.execute("UPDATE tags SET post_count=? WHERE name='rare'", (self.POSTS,))
-        with patch.dict(search.WALKED, score=("idx_posts_score", 24)):
+        with patch.object(search, "RANK_SECONDS", 1):
             rows = search.search(self.con, "rare", "score", 0, 10, posts=self.POSTS)[0]
         self.assertEqual([r[0] for r in rows], self.full("rare", "score DESC,id DESC")[:10])
+
+    def test_slow_lookups_fall_back_to_ranking(self):
+        with patch.object(search, "RANK_SECONDS", 1e-6), patch.object(search, "LOOKUP_SECONDS", 0), \
+             patch.object(search.time, "monotonic", side_effect=iter(range(1000))):
+            ahead = {}
+            rows = search.search(self.con, "everywhere", "score", 0, 100, ahead=ahead, posts=self.POSTS)[0]
+        self.assertEqual([r[0] for r in rows], self.full("everywhere", "score DESC,id DESC")[:100])
+        self.assertEqual(len(ahead["ids"]), 1000, "ranked, not looked up")
 
     def test_scrolling_ranks_once(self):
         with patch.object(app.S, "search", wraps=search.search) as called:

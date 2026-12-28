@@ -143,10 +143,9 @@ def anim_where(anim, col="p.ext"):
 
 
 AHEAD = 10               # pages ranked at once
-# sort -> index in that order, and how many matches can be ranked in the time it
-# takes to look one post up (measured on 1.5 million posts).
-WALKED = {"score": ("idx_posts_score", 240), "date": ("idx_posts_new", 480),
-          "date_asc": ("idx_posts_new", 480)}
+WALKED = {"score": "idx_posts_score", "date": "idx_posts_new", "date_asc": "idx_posts_new"}
+RANK_SECONDS = 0.15e-6   # to rank one match, on 12.8 million posts
+LOOKUP_SECONDS = 40e-6   # to look one post up at best; far more while the disk is cold
 
 
 def rows_for(con, ids):
@@ -168,34 +167,38 @@ def walk_order(con, tags, neg, expr, order, order_sql, need, posts):
     takes over a second, while going down the score index and asking each post
     whether it matches finds a page within a few hundred. The rarer the search,
     the further that goes and the less there is to rank, so it is only for the
-    most common ones, and it gives up if the estimate was wrong.
+    most common ones. How long a lookup takes depends on what the disk has at
+    hand, so it gets a third of the time ranking would need, and stops as soon as
+    it looks like needing more.
     """
     if order not in WALKED or not tags or not posts:
         return None
-    index, ratio = WALKED[order]
     names = tags + neg
     # The counts are for the whole site, so compare them with the newest id.
     newest = con.execute("SELECT max(id) FROM posts").fetchone()[0] or 1
     counts = dict(con.execute(
         "SELECT name, post_count FROM tags WHERE name IN ("
         + ",".join("?"*len(names)) + ")", names))
+    part = {name: min(1.0, counts.get(name, 0) / newest) for name in names}
     share = 1.0
     for name in names:
-        part = min(1.0, counts.get(name, 0) / newest)
-        share *= part if name in tags else 1-part
-    affordable = int(share * posts / ratio)          # posts worth looking up
-    if share * affordable < need:
+        share *= part[name] if name in tags else 1-part[name]
+    budget = min(part[name] for name in tags) * posts * RANK_SECONDS / 3
+    if not share or need / share * LOOKUP_SECONDS > budget:
         return None
     # Twice what was asked for, so scrolling on does not start over every page.
-    want = min(need*2, int(share * affordable))
-    ids = []
-    for pid, hit in con.execute(
+    ids, began = [], time.monotonic()
+    for seen, (pid, hit) in enumerate(con.execute(
             "SELECT p.id, EXISTS(SELECT 1 FROM posts_fts WHERE posts_fts MATCH ? AND rowid=p.id) "
-            f"FROM posts p INDEXED BY {index} ORDER BY {order_sql} LIMIT ?",
-            (expr, int(want / share * 1.5))):
+            f"FROM posts p INDEXED BY {WALKED[order]} ORDER BY {order_sql}", (expr,)), 1):
         if hit:
             ids.append(pid)
-            if len(ids) >= want:
+            if len(ids) >= need*2:
+                break
+        if seen % 32 == 0:
+            spent = time.monotonic() - began
+            if spent > budget or (len(ids) < need and seen >= 64
+                                  and spent * need > budget * len(ids)):
                 break
     return ids if len(ids) >= need else None
 
@@ -391,7 +394,9 @@ def search(con, q, sort=None, page=0, limit=None, anim=None, ahead=None, posts=N
             if order in ("id", "new", "old"):
                 rank = "posts_fts.rowid " + ("DESC" if descending else "ASC")
             if ahead is not None:
-                take = LIM*AHEAD
+                # Matches are read oldest first, so by newest each one is the best so
+                # far and has to be sorted in. There, keeping more is not free.
+                take = LIM * (2 if order == "date" and page < 2 else AHEAD)
                 start = off - off % take
             sql = ("SELECT p.id FROM posts_fts CROSS JOIN post_rank p ON p.id=posts_fts.rowid "
                    "WHERE posts_fts MATCH ?" + band + extra + " ORDER BY " + rank)

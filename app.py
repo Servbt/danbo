@@ -9,7 +9,7 @@ Feature set rebuilt from the owner's previous UI:
   * top-scored default (the old build shipped newest, which looked wrong)
   * images go through /img so the ?k= token actually gates them
 """
-import hashlib, json, os, random, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zipfile, zlib
+import gzip, hashlib, json, os, random, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zipfile, zlib
 import random as RND
 from collections import OrderedDict
 import select
@@ -625,7 +625,7 @@ def post_payload(con, r, favs, big=False, follows=None, light=False, priority=Fa
     }
 
 
-_PAGE_CACHE = {"mtime": 0, "html": "", "etag": ""}
+_PAGE_CACHE = {"mtime": 0, "html": "", "etag": "", "gzip": b""}
 
 # Sites the UI can switch between. "danbo" is the local archive; "rule34" is a
 # remote booru. Both speak the same UI contract so the whole app runs unchanged
@@ -780,6 +780,7 @@ def page_html():
             with open(path, "r", encoding="utf-8") as f:
                 _PAGE_CACHE["html"] = f.read()
             _PAGE_CACHE["etag"] = hashlib.sha256(_PAGE_CACHE["html"].encode()).hexdigest()[:24]
+            _PAGE_CACHE["gzip"] = gzip.compress(_PAGE_CACHE["html"].encode(), 9)
             _PAGE_CACHE["mtime"] = m
         return _PAGE_CACHE["html"]
     except Exception as e:
@@ -921,18 +922,24 @@ class H(BaseHTTPRequestHandler):
                     "Secure; SameSite=Lax")
             html = page_html()
             # PAGE-ETAG: still checked on every visit, so UI edits go live on
-            # reload, but an unchanged page is not sent again.
-            etag = f'W/"{_PAGE_CACHE["etag"]}"'
-            extra["ETag"] = etag
+            # reload, but an unchanged page is not sent again. Cloudflare drops the
+            # tag from pages it compresses or rewrites, hence no-transform, and the
+            # compressing is done here.
+            cache = "no-cache, no-transform"
+            extra["ETag"] = f'W/"{_PAGE_CACHE["etag"]}"'
+            extra["Vary"] = "Accept-Encoding"
             seen = self.headers.get("If-None-Match") or ""
             if _PAGE_CACHE["etag"] and _PAGE_CACHE["etag"] in seen:
                 self.send_response(304)
-                for k, v in {"Cache-Control": "no-cache", **extra}.items():
+                for k, v in {"Cache-Control": cache, **extra}.items():
                     self.send_header(k, v)
                 self.end_headers()
                 return
+            if _PAGE_CACHE["gzip"] and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                html = _PAGE_CACHE["gzip"]
+                extra["Content-Encoding"] = "gzip"
             return self._send(200, html, "text/html; charset=utf-8",
-                              extra=extra, cache="no-cache")
+                              extra=extra, cache=cache)
         if u.path == "/api/stats":
             return self._send(200, json.dumps(STATS))
 

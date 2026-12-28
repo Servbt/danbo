@@ -20,9 +20,6 @@
   --general:#8fb4d8; --artist:#e0805f; --character:#5fb894; --copyright:#b291d8; --meta:#9a978f;
   --heart:#ff5d8f;                      /* the full-screen heart and its burst */
   --chip:#181816e8;                     /* badges laid over a picture */
-  /* the corrugated edge of the navigation, in the border colour */
-  --flute-v:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='14'%3E%3Cpath fill='%230f0f10' d='M0 0h11v14H0z'/%3E%3Cpath fill='none' stroke='%232a2a2d' stroke-width='2' d='M1.2-3.5C1.2 0 7.8 0 7.8 3.5S1.2 7 1.2 10.5 7.8 14 7.8 17.5'/%3E%3Cpath fill='%232a2a2d' d='M10 0h1v14h-1z'/%3E%3C/svg%3E");
-  --flute-h:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='11'%3E%3Cpath fill='%230f0f10' d='M0 0h14v11H0z'/%3E%3Cpath fill='none' stroke='%232a2a2d' stroke-width='2' d='M-3.5 9.8C0 9.8 0 3.2 3.5 3.2S7 9.8 10.5 9.8 14 3.2 17.5 3.2'/%3E%3Cpath fill='%232a2a2d' d='M0 0h14v1H0z'/%3E%3C/svg%3E");
   /* DIN is the lettering of crates and road signs, and ships with both Windows
      and iOS, so the interface has a voice without downloading a font. */
   --label:Bahnschrift,"DIN Alternate","Barlow Semi Condensed","Roboto Condensed",system-ui,sans-serif;
@@ -38,7 +35,7 @@ html{background:var(--bg);overflow-y:scroll}
 html.viewing{overflow:hidden}
 html.viewing body{padding-right:var(--bar,0px)}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 var(--text);
- padding-left:calc(var(--rail) + 11px);min-height:100vh;-webkit-tap-highlight-color:transparent}
+ padding-left:var(--rail);min-height:100vh;-webkit-tap-highlight-color:transparent}
 button,select,input{font:inherit;color:inherit}
 button{cursor:pointer}
 h1,h2,h3,h4,p{margin:0}
@@ -50,8 +47,7 @@ h1,h2,h3,h4,p{margin:0}
 
 /* ---- the carton: navigation ---- */
 nav{position:fixed;inset:0 auto 0 0;width:var(--rail);z-index:30;display:flex;flex-direction:column;
- align-items:stretch;gap:4px;padding:16px 0 18px;background:var(--card);color:var(--dim)}
-nav::after{content:"";position:absolute;top:0;bottom:0;left:100%;width:11px;background:var(--flute-v)}
+ align-items:stretch;gap:4px;padding:16px 0 18px;background:var(--card);color:var(--dim);border-right:1px solid var(--edge)}
 nav button{display:flex;flex-direction:column;align-items:center;gap:4px;padding:7px 0;border:0;background:none;
  color:inherit;font:600 13px/1.1 var(--label);position:relative}
 nav .ic{display:grid;place-items:center;width:54px;height:34px;border-radius:9px;transition:background .15s}
@@ -201,7 +197,12 @@ body:is([data-tab="follow"],[data-tab="history"]) :is(#filterpanel,#filterbtn){d
  border:1px solid var(--edge);border-radius:11px;background:var(--card);box-shadow:0 18px 44px #000a;display:grid;gap:15px;
  font:600 15px/1.3 var(--label)}
 #viewpop label{display:flex;align-items:center;justify-content:space-between;gap:14px;cursor:pointer}
-#viewpop .size{display:grid;gap:10px;justify-content:stretch}
+#viewpop .size{display:grid;gap:10px}
+.sizes{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.sizes button{height:40px;padding:0;border:1px solid var(--edge);border-radius:8px;background:var(--bg);color:var(--dim);font:inherit}
+@media(hover:hover){.sizes button:hover{color:var(--fg);border-color:var(--dim)}}
+.sizes button[aria-pressed="true"]{background:var(--soft);border-color:var(--acc);color:var(--acc)}
+@media(pointer:coarse){.sizes button{height:44px}}
 #viewpop input[type=range]{width:100%;height:24px;margin:0;-webkit-appearance:none;appearance:none;background:none;cursor:pointer}
 #viewpop input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:var(--edge)}
 #viewpop input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:var(--edge)}
@@ -306,6 +307,24 @@ body:not(.captions) .card-info .num{display:none}
 .card-media.gone::before,.card-media.checking::before{content:"Image unavailable";padding:0 10px;color:var(--dim);font:600 13px/1.35 var(--label);text-align:center}
 .card-media.checking::before{content:"Checking source…";position:absolute;inset:0;display:grid;place-items:center}
 .card-media.gone img{display:none}
+/* TINY: at these sizes full-size badges would cover the picture. Words become a
+   dot in the same colour. On a touch screen a heart would take up half the
+   picture and catch taps meant to open it, so there it only shows what is
+   already a favorite; open the post to change it. */
+body.tiny .heart{right:0;top:calc(var(--h,var(--row)) - 32px);width:32px;height:32px}
+body.tiny .heart .i{width:16px;height:16px}
+@media(hover:none){body.tiny .heart:not(.on){display:none}body.tiny .heart{pointer-events:none}}
+body.tiny .media-badge{top:4px;left:4px;min-width:18px;height:18px;padding:0 4px;border-radius:4px;font-size:10px}
+body.tiny .media-badge .i{width:9px;height:9px}
+body.tiny .card .save-badge{top:4px;right:4px}
+body.tiny .card .save-badge[data-state="saved"]{width:18px;height:18px;border-radius:4px}
+body.tiny .card .save-badge:not([data-state="saved"],:empty){width:10px;height:10px;padding:0;border-radius:50%;font-size:0;background:currentColor;box-shadow:0 0 0 2px var(--chip)}
+body.tiny .card .restored-tag{left:4px;bottom:4px;min-width:18px;height:18px;padding:0 3px;border-width:1px;border-radius:4px;font-size:11px}
+body.tiny .card-media:is(.gone,.checking)::before{padding:0 4px;font-size:10px}
+body.tiny:not(.captions) .card-info{display:none}
+body.tiny.captions .card-info{padding:3px 0 6px}
+body.tiny.captions .card-info span:not(.who){display:none}
+body.tiny.captions .card-info .who{font-size:11px}
 .card-media.public-preview::after{content:"Source preview";position:absolute;bottom:6px;left:6px;padding:5px 8px;border-radius:6px;background:var(--chip);color:#fff;font:600 12.5px/1.2 var(--label)}
 .card-media.public-preview.source-copy::after{content:"Source file"}
 /* HIDE-UNAVAILABLE: the whole card leaves the flow when the filter is on, so the
@@ -498,7 +517,7 @@ body.fs-open{overflow:hidden}
 @keyframes heartburst{0%{opacity:0;transform:scale(.55)}18%{opacity:1;transform:scale(1.12)}34%{transform:scale(.97)}62%{opacity:1;transform:scale(1)}100%{opacity:0;transform:scale(1.04)}}
 
 /* ---- messages ---- */
-#toasts{position:fixed;z-index:250;left:calc(50% + (var(--rail) + 11px)/2);bottom:calc(var(--tabs) + 20px + env(safe-area-inset-bottom));transform:translateX(-50%);
+#toasts{position:fixed;z-index:250;left:calc(50% + var(--rail)/2);bottom:calc(var(--tabs) + 20px + env(safe-area-inset-bottom));transform:translateX(-50%);
  display:grid;gap:8px;justify-items:center;width:max-content;max-width:calc(100vw - 24px);pointer-events:none}
 .toast{display:flex;align-items:center;gap:14px;min-height:48px;padding:6px 8px 6px 17px;border-radius:10px;background:var(--fg);color:var(--on-acc);
  font:600 15px/1.35 var(--label);box-shadow:0 12px 34px #000b;pointer-events:auto;animation:toast .2s ease-out}
@@ -551,11 +570,11 @@ html.viewing #toasts{left:50%;bottom:calc(86px + env(safe-area-inset-bottom))}
  .tag{min-height:38px}.tag .fu{width:38px}
 }
 @media(max-width:760px){
- /* On a phone the navigation is a tab bar, corrugated edge up. */
- :root{--rail:0px;--tabs:73px;--pad:8px;--gap:4px}
+ /* On a phone the navigation is a tab bar. */
+ :root{--rail:0px;--tabs:62px;--pad:8px;--gap:4px}
  body{padding-left:0}
- nav{inset:auto 0 0;width:auto;flex-direction:row;gap:0;height:calc(62px + env(safe-area-inset-bottom));padding:0 4px env(safe-area-inset-bottom)}
- nav::after{inset:auto 0 100%;width:auto;height:11px;background:var(--flute-h)}
+ nav{inset:auto 0 0;width:auto;flex-direction:row;gap:0;height:calc(62px + env(safe-area-inset-bottom));padding:0 4px env(safe-area-inset-bottom);
+  border-width:1px 0 0;border-top:1px solid var(--edge)}
  nav button{flex:1;justify-content:center;gap:3px;padding:5px 0 3px;font-size:12px}
  nav .ic{width:50px;height:30px}
  nav .brand{display:none}
@@ -611,8 +630,6 @@ html.viewing #toasts{left:50%;bottom:calc(86px + env(safe-area-inset-bottom))}
   --bg:#0d1310; --fg:#e6efe6; --dim:#93a595; --card:#151d17;
   --acc:#8fd39a; --on-acc:#151d17; --amber:#cfe0a8; --edge:#26332a; --soft:#1b241d;
   --general:#8fd39a; --meta:#93a595;
-  --flute-v:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='14'%3E%3Cpath fill='%230d1310' d='M0 0h11v14H0z'/%3E%3Cpath fill='none' stroke='%2326332a' stroke-width='2' d='M1.2-3.5C1.2 0 7.8 0 7.8 3.5S1.2 7 1.2 10.5 7.8 14 7.8 17.5'/%3E%3Cpath fill='%2326332a' d='M10 0h1v14h-1z'/%3E%3C/svg%3E");
-  --flute-h:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='11'%3E%3Cpath fill='%230d1310' d='M0 0h14v11H0z'/%3E%3Cpath fill='none' stroke='%2326332a' stroke-width='2' d='M-3.5 9.8C0 9.8 0 3.2 3.5 3.2S7 9.8 10.5 9.8 14 3.2 17.5 3.2'/%3E%3Cpath fill='%2326332a' d='M0 0h14v1H0z'/%3E%3C/svg%3E");
 }
 </style></head><body>
 <svg width="0" height="0" aria-hidden="true" style="position:absolute;overflow:hidden">
@@ -727,7 +744,9 @@ html.viewing #toasts{left:50%;bottom:calc(86px + env(safe-area-inset-bottom))}
    <button class="btn icon quiet" id="savesearch" type="button" title="Save this search" aria-label="Save this search" aria-pressed="false" hidden><svg class="i" aria-hidden="true"><use href="#i-bookmark"/></svg></button>
    <button class="btn icon quiet" id="viewbtn" type="button" title="View options" aria-label="View options" aria-expanded="false" aria-controls="viewpop"><svg class="i" aria-hidden="true"><use href="#i-view"/></svg></button>
    <div id="viewpop" hidden>
-    <label class="size"><span>Thumbnail size</span><input id="size" type="range" min="0.45" max="2" step="0.05" value="1"></label>
+    <div class="size" role="group" aria-labelledby="sizelabel"><span id="sizelabel">Thumbnail size</span>
+    <div class="sizes" id="sizes"></div>
+    <input id="size" type="range" min="0.3" max="2.5" step="0.05" value="1" aria-label="Fine-tune thumbnail size"></div>
     <label><span>Blur thumbnails</span><kbd>B</kbd><input id="blur" class="switch" type="checkbox"></label>
     <label><span>Details under thumbnails</span><input id="captions" class="switch" type="checkbox"></label>
     <button class="btn" id="keysopen" type="button">Keyboard shortcuts <kbd>?</kbd></button>
@@ -4165,7 +4184,8 @@ function setRatio(el,ratio){
  el.style.setProperty('--ratio',el._ratio.toFixed(3));
 }
 let thumbScale=1;
-const rowTarget=()=>thumbScale*(MOBILE_Q.matches?215:Math.min(290,Math.max(200,innerWidth*.19)));
+// Related posts sit under the picture you opened, so they never outgrow Large.
+const rowTarget=grid=>(grid.id==='recrow'?Math.min(1.45,thumbScale):thumbScale)*(MOBILE_Q.matches?215:Math.min(290,Math.max(200,innerWidth*.19)));
 
 function layoutGrid(grid,whole){
  if(!grid.clientWidth)return;                       // on a hidden tab
@@ -4176,8 +4196,10 @@ function layoutGrid(grid,whole){
   return;
  }
  const width=grid.getBoundingClientRect().width-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight)-.1;
- const gap=parseFloat(css.columnGap)||0, target=rowTarget(), was=grid._layout, kids=grid.children;
+ const gap=parseFloat(css.columnGap)||0, target=rowTarget(grid), was=grid._layout, kids=grid.children;
  const resume=!whole && was && was.first===kids[0] && was.width===width && was.target===target;
+ // At the largest sizes a row still has to fit on the screen.
+ const tallest=Math.max(target,innerHeight*.9);
  let start=resume?was.from:0, row=[], sum=0;
  const height=(ratios,n)=>(width-gap*(n-1))/ratios;
  const close=(h,next)=>{for(const el of row)place(el,el._ratio*h,h);row=[];sum=0;start=next};
@@ -4191,7 +4213,7 @@ function layoutGrid(grid,whole){
   if(hideGone && el.querySelector('.card-media.gone'))continue;
   const without=row.length?height(sum,row.length):Infinity;
   const withIt=height(sum+el._ratio,row.length+1);
-  if(withIt<target && without/target<target/withIt)close(without,i);
+  if(withIt<target && without<=tallest && without/target<target/withIt)close(without,i);
   row.push(el);sum+=el._ratio;
   const now=height(sum,row.length);
   if(now<=target)close(now,i+1);
@@ -4322,12 +4344,46 @@ function showMore(state){
 function savedPref(key){try{return localStorage.getItem(key)}catch(e){return null}}
 function savePref(key,value){try{localStorage.setItem(key,value)}catch(e){}}
 const sizeEl=$('size'), blurEl=$('blur'), captionsEl=$('captions');
+/* SIZES: row heights as a multiple of the normal one. The slider covers what is
+   between. Max is about one picture per row on a phone, and stops where the
+   720px thumbnails would start to look soft on a desktop. */
+const SIZES=[['Tiny',.35],['Small',.6],['Medium',1],['Large',1.45],['Huge',1.95],['Max',2.5]];
+for(const [name,scale] of SIZES){
+ const b=document.createElement('button');
+ b.type='button';b.textContent=name;b.dataset.scale=scale;
+ b.addEventListener('click',()=>setSize(scale));
+ $('sizes').append(b);
+}
+const sameSize=(a,b)=>Math.abs(a-b)<.01;
+let sizeAnchor=null;
 function setSize(value){
  const kept=Math.min(+sizeEl.max,Math.max(+sizeEl.min,+value||1));
  sizeEl.value=kept;thumbScale=+sizeEl.value;
  savePref('danbo-size',thumbScale);
+ for(const b of $('sizes').children)b.setAttribute('aria-pressed',String(sameSize(+b.dataset.scale,thumbScale)));
+ const anchor=sizeAnchor=anchorCard();
+ document.body.classList.toggle('tiny',thumbScale<.5);
  layoutAll();
+ if(anchor)scrollBy({top:anchor.card.getBoundingClientRect().top-anchor.top,behavior:'instant'});
 }
+/* Keep the picture you were looking at where it was. Several changes in a row
+   hold on to the same one, or each would drift a little further. */
+function anchorCard(){
+ if(scrollY<200||view.classList.contains('open'))return null;
+ const now=performance.now();
+ if(sizeAnchor && now-sizeAnchor.at<1500 && sizeAnchor.card.isConnected && Math.abs(sizeAnchor.card.getBoundingClientRect().top-sizeAnchor.top)<2){sizeAnchor.at=now;return sizeAnchor}
+ const top=$('hdr').getBoundingClientRect().bottom;
+ for(const card of document.querySelectorAll('.grid .card')){
+  const box=card.getBoundingClientRect();
+  if(box.height && box.bottom>top+box.height/2)return {card,top:box.top,at:now};
+ }
+ return null;
+}
+const nextSize=dir=>{
+ const list=dir>0?SIZES:[...SIZES].reverse();
+ const next=list.find(([,scale])=>!sameSize(scale,thumbScale)&&(scale-thumbScale)*dir>0);
+ if(next)setSize(next[1]);
+};
 function setBlur(on){blurEl.checked=on;document.body.classList.toggle('blur',on);savePref('danbo-blur',on?'1':'0')}
 function setCaptions(on){captionsEl.checked=on;document.body.classList.toggle('captions',on);savePref('danbo-captions',on?'1':'0')}
 sizeEl.addEventListener('input',()=>setSize(sizeEl.value));
@@ -4341,6 +4397,14 @@ setCaptions(savedPref('danbo-captions')==='1');
 view.querySelector('.scrollarea').addEventListener('scroll',()=>{
  $('rechtml').classList.toggle('stuck',$('rechtml').getBoundingClientRect().top<=1);
 },{passive:true});
+
+// Small thumbnails may not fill the screen, and a page that cannot scroll never
+// asks for more. The main grid has its own check; this is the one for Following.
+setInterval(()=>{
+ if($('followpage').style.display==='none'||fEnd||fLoading)return;
+ const m=scrollMetrics();
+ if(m.vh && m.full && m.top+m.vh>=m.full-900)fRun(false);
+},1200);
 
 const viewPop=$('viewpop'), viewBtn=$('viewbtn');
 function setViewPop(open){viewPop.hidden=!open;viewBtn.setAttribute('aria-expanded',String(open))}
@@ -4364,7 +4428,7 @@ document.addEventListener('keydown',e=>{
  else if(e.key.toLowerCase()==='b')setBlur(!blurEl.checked);
  else if(open)return;
  else if(e.key==='/'){e.preventDefault();q.focus();q.select()}
- else if(e.key==='['||e.key===']')setSize(thumbScale+(e.key===']'?.1:-.1));
+ else if(e.key==='['||e.key===']')nextSize(e.key===']'?1:-1);
 });
 
 (async()=>{

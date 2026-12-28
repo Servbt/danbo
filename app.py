@@ -9,7 +9,7 @@ Feature set rebuilt from the owner's previous UI:
   * top-scored default (the old build shipped newest, which looked wrong)
   * images go through /img so the ?k= token actually gates them
 """
-import hashlib, json, os, random, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zipfile
+import hashlib, json, os, random, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zipfile, zlib
 import random as RND
 from collections import OrderedDict
 import select
@@ -239,6 +239,9 @@ def pixiv_artwork_url(src):
 
 _pages = OrderedDict()
 _totals = OrderedDict()
+_ranked = OrderedDict()              # (query, sort...) -> (time, ranking), see S.search
+_RANKED_SECONDS = 600                # long enough to scroll through one search
+_TOTAL_SECONDS = 900                 # counting 1girl takes a second, and barely changes
 _grid_lock = threading.Lock()
 _jobs = set()
 _waiting = OrderedDict()
@@ -250,7 +253,31 @@ _source_slots = threading.BoundedSemaphore(3)
 _source_locks = [threading.Lock() for _ in range(1024)]
 
 
-def search_page(con, query, sort, page, per, anim, preview=None):
+def ranked_rows(con, query, sort, page, per, anim, reusable):
+    """One page of a search, from the ranking an earlier page already made."""
+    key, off = (DB, query, sort, per, anim), page*per
+    # The first page is always looked up again, so a new search shows new posts.
+    # The pages after it continue that same ranking, without repeats or gaps.
+    if page and reusable:
+        with _grid_lock:
+            at, known = _ranked.get(key, (0, None))
+        if known and time.monotonic()-at < _RANKED_SECONDS:
+            first = off-known["start"]
+            if first >= 0 and (known["ended"] or first+per <= len(known["ids"])):
+                return S.rows_for(con, known["ids"][first:first+per]), "compact"
+    ahead = {}
+    rows, _, strategy = S.search(con, query, sort=sort, page=page, limit=per, anim=anim, ahead=ahead,
+                                 posts=STATS.get("posts"))
+    if ahead and reusable:
+        with _grid_lock:
+            _ranked[key] = (time.monotonic(), ahead)
+            _ranked.move_to_end(key)
+            while len(_ranked)>64:
+                _ranked.popitem(last=False)
+    return rows, strategy
+
+
+def search_page(con, query, sort, page, per, anim, preview=None, before_count=None):
     key = (DB, query, sort, page, per, anim)
     reusable = sort != "random" and "order:random" not in query
     if reusable:
@@ -259,7 +286,7 @@ def search_page(con, query, sort, page, per, anim, preview=None):
             if hit and time.monotonic()-hit[0] < 45:
                 _pages.move_to_end(key)
                 return hit[1]
-    rows, _, strategy = S.search(con, query, sort=sort, page=page, limit=per, anim=anim)
+    rows, strategy = ranked_rows(con, query, sort, page, per, anim, reusable)
     if preview and rows:
         preview(rows[:12])
     total, capped = None, False
@@ -267,9 +294,11 @@ def search_page(con, query, sort, page, per, anim, preview=None):
         count_key = (DB, query, anim)
         with _grid_lock:
             previous = _totals.get(count_key)
-        if previous and time.monotonic()-previous[0]<45:
+        if previous and time.monotonic()-previous[0]<_TOTAL_SECONDS:
             total, capped = previous[1:]
         else:
+            if before_count:
+                before_count(rows, strategy)
             try:
                 total, capped = S.count(con, query, anim=anim)
             except sqlite3.Error as e:
@@ -596,7 +625,7 @@ def post_payload(con, r, favs, big=False, follows=None, light=False, priority=Fa
     }
 
 
-_PAGE_CACHE = {"mtime": 0, "html": ""}
+_PAGE_CACHE = {"mtime": 0, "html": "", "etag": ""}
 
 # Sites the UI can switch between. "danbo" is the local archive; "rule34" is a
 # remote booru. Both speak the same UI contract so the whole app runs unchanged
@@ -750,20 +779,64 @@ def page_html():
         if _PAGE_CACHE["mtime"] != m:
             with open(path, "r", encoding="utf-8") as f:
                 _PAGE_CACHE["html"] = f.read()
+            _PAGE_CACHE["etag"] = hashlib.sha256(_PAGE_CACHE["html"].encode()).hexdigest()[:24]
             _PAGE_CACHE["mtime"] = m
         return _PAGE_CACHE["html"]
     except Exception as e:
         return f"<h1>page.html missing</h1><pre>{e}</pre>"
 
 
-def _media_cache_header(ctype):
+def _fixed(url, path=None):
+    """True when the address names the exact bytes, so they can never change.
+
+    The image hosts put the file's hash in its address. `path` is our own copy:
+    it only counts when it is that file, not a stand-in for one that is gone.
+    """
+    m = re.search(r"[0-9a-f]{32,40}", urllib.parse.urlsplit(url or "").path)
+    return bool(m) and (path is None or os.path.basename(path).startswith(m[0]))
+
+
+# Saving a copy waits for the database's write lock and adds up the whole cache.
+# On the request thread that held up the next picture on the same connection.
+_saver = ThreadPoolExecutor(max_workers=1, thread_name_prefix="save")
+_save_lock = threading.Lock()
+_save_bytes = 0
+_SAVE_LIMIT = 256 * 1024 * 1024      # waiting copies held in memory
+
+
+def save_later(post_id, kind, stem, ext, data, ctype):
+    """Store a fetched file in the browsing cache without anyone waiting for it."""
+    global _save_bytes
+    with _save_lock:
+        if _save_bytes and _save_bytes+len(data) > _SAVE_LIMIT:
+            return                   # only a cache: the next view can save it
+        _save_bytes += len(data)
+
+    def job():
+        global _save_bytes
+        try:
+            MC.store(post_id, kind, stem, ext, data, ctype)
+        except (OSError, sqlite3.Error, ValueError):
+            pass
+        finally:
+            with _save_lock:
+                _save_bytes -= len(data)
+    _saver.submit(job)
+
+
+def _media_cache_header(ctype, fixed=False):
     """Cache policy for served media.
+
+    A file whose address is its hash is kept for good (see _fixed).
+
 
     UGOIRA-CACHE: a transcoded video is regenerated when the encoder changes, but
     a 24h max-age meant a browser kept the old broken file and never asked again.
     Video gets a short TTL so a fixed transcode actually reaches the client;
     images keep the long one.
     """
+    if fixed:
+        return "public, max-age=31536000, immutable"
     if (ctype or "").startswith("video/"):
         return "public, max-age=300"
     return "public, max-age=86400"
@@ -771,6 +844,9 @@ def _media_cache_header(ctype):
 
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # Headers and body are separate writes. Without this the system holds a small
+    # body back until the headers are acknowledged, up to 40ms per picture.
+    disable_nagle_algorithm = True
 
     def handle_one_request(self):
         try:
@@ -843,7 +919,19 @@ class H(BaseHTTPRequestHandler):
                 extra["Set-Cookie"] = (
                     f"danbo_k={TOKEN}; Path=/; Max-Age=31536000; "
                     "Secure; SameSite=Lax")
-            return self._send(200, page_html(), "text/html; charset=utf-8",
+            html = page_html()
+            # PAGE-ETAG: still checked on every visit, so UI edits go live on
+            # reload, but an unchanged page is not sent again.
+            etag = f'W/"{_PAGE_CACHE["etag"]}"'
+            extra["ETag"] = etag
+            seen = self.headers.get("If-None-Match") or ""
+            if _PAGE_CACHE["etag"] and _PAGE_CACHE["etag"] in seen:
+                self.send_response(304)
+                for k, v in {"Cache-Control": "no-cache", **extra}.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                return
+            return self._send(200, html, "text/html; charset=utf-8",
                               extra=extra, cache="no-cache")
         if u.path == "/api/stats":
             return self._send(200, json.dumps(STATS))
@@ -1034,28 +1122,41 @@ class H(BaseHTTPRequestHandler):
 
         if u.path in ("/api/search", "/api/favs"):
             streaming = False
+            # Cloudflare leaves a streamed answer uncompressed, so do it here:
+            # a page of results is 66KB as text and 8KB packed.
+            packer = (zlib.compressobj(6, zlib.DEFLATED, 31)
+                      if "gzip" in (self.headers.get("Accept-Encoding") or "") else None)
 
-            def chunk(data):
+            def chunk(data, last=False):
                 raw = (json.dumps(data)+"\n").encode()
+                if packer:
+                    raw = packer.compress(raw) + packer.flush(
+                        zlib.Z_FINISH if last else zlib.Z_SYNC_FLUSH)
                 self.wfile.write(("%x\r\n" % len(raw)).encode()+raw+b"\r\n")
 
-            def preview(rows):
+            def begin():
                 nonlocal streaming
-                urls = [(r[0], S.urls(r[2],r[3],r[5],r[6])["thumb720"])
-                        for r in rows if r[2]]
-                if not urls:
+                if streaming:
                     return
                 self.send_response(200)
                 self.send_header("Content-Type","application/x-ndjson")
                 self.send_header("Transfer-Encoding","chunked")
                 self.send_header("Cache-Control","private, no-store, no-transform")
+                if packer:
+                    self.send_header("Content-Encoding","gzip")
                 self.end_headers()
                 streaming = True
-                chunk({"previews":urls})
+
+            def preview(rows):
+                urls = [(r[0], S.urls(r[2],r[3],r[5],r[6])["thumb720"])
+                        for r in rows if r[2]]
+                if urls:
+                    begin()
+                    chunk({"previews":urls})
 
             def finish(data):
                 if streaming:
-                    chunk(data)
+                    chunk(data, last=True)
                     self.wfile.write(b"0\r\n\r\n")
                 else:
                     self._send(200,json.dumps(data))
@@ -1098,6 +1199,41 @@ class H(BaseHTTPRequestHandler):
                 t0 = time.time()
                 con = db()
                 favs = fav_ids(con)
+                light = p.get("light", ["1"])[0] != "0"
+                fs = set() if light else follow_set(con)
+                shown = False
+
+                def answer(rows, strat, total, capped):
+                    payload = []
+                    for r in rows:
+                        if r and r[0] == "__remote__":
+                            pl = dict(r[1])
+                            pl["fav"] = True
+                            pl["remote"] = True
+                            payload.append(pl)
+                            continue
+                        pl = post_payload(con, r, favs, follows=fs, light=light)
+                        if light:
+                            pl.pop("tags", None)
+                            pl.pop("tagcats", None)
+                            pl.pop("source", None)
+                            pl.pop("source_host", None)
+                            pl.pop("source_safe", None)
+                            pl.pop("follows", None)
+                        payload.append(pl)
+                    return {
+                        "posts": payload, "returned": len(payload), "page": page,
+                        "total": total, "capped": capped,
+                        "ms": (time.time() - t0) * 1000, "strategy": strat,
+                        "archive": STATS.get("posts", 0), "stats": STATS}
+
+                def before_count(rows, strat):
+                    # POSTS-FIRST: counting a very common tag takes longer than
+                    # finding a page of it, so the total follows on its own line.
+                    nonlocal shown
+                    begin()
+                    chunk({**answer(rows, strat, None, False), "counting": True})
+                    shown = True
                 # ANIM-DEBUG: log the filter params per search request. Without
                 # this, a report of "the filter does nothing" cannot be told
                 # apart from the browser never sending the param.
@@ -1117,7 +1253,7 @@ class H(BaseHTTPRequestHandler):
                     anim = (p.get("anim", [""])[0] or "").lower()
                     if anim not in ("only", "none"):
                         anim = None
-                    progressive = self.command == "GET" and p.get("progressive") == ["1"]
+                    steps = p.get("progressive", [""])[0] if self.command == "GET" else ""
                     def disconnected():
                         # A client can change filters mid-query. Never consume a
                         # pipelined HTTP request while checking for a closed socket.
@@ -1131,33 +1267,14 @@ class H(BaseHTTPRequestHandler):
                     con.set_progress_handler(disconnected, 50000)
                     try:
                         rows, strat, total, capped = search_page(
-                            con, query, sort, page, per, anim, preview if progressive else None)
+                            con, query, sort, page, per, anim,
+                            preview if steps in ("1", "2") else None,
+                            before_count if steps == "2" else None)
                     finally:
                         con.set_progress_handler(None, 0)
-                light = p.get("light", ["1"])[0] != "0"
-                fs = set() if light else follow_set(con)
-                payload = []
-                for r in rows:
-                    if r and r[0] == "__remote__":
-                        pl = dict(r[1])
-                        pl["fav"] = True
-                        pl["remote"] = True
-                        payload.append(pl)
-                        continue
-                    pl = post_payload(con, r, favs, follows=fs, light=light)
-                    if light:
-                        pl.pop("tags", None)
-                        pl.pop("tagcats", None)
-                        pl.pop("source", None)
-                        pl.pop("source_host", None)
-                        pl.pop("source_safe", None)
-                        pl.pop("follows", None)
-                    payload.append(pl)
-                return finish({
-                    "posts": payload, "returned": len(payload), "page": page,
-                    "total": total, "capped": capped,
-                    "ms": (time.time() - t0) * 1000, "strategy": strat,
-                    "archive": STATS.get("posts", 0), "stats": STATS})
+                if shown:
+                    return finish({"total": total, "capped": capped})
+                return finish(answer(rows, strat, total, capped))
             except (BrokenPipeError, ConnectionResetError):
                 self.close_connection = True
                 return
@@ -1861,7 +1978,7 @@ class H(BaseHTTPRequestHandler):
                 # keeps a Danbooru-deleted favourite displaying.
                 path = MC.best_for(post_id) if MC.is_preserved(post_id) else None
             if path:
-                return self._serve_local(post_id, kind, rng)
+                return self._serve_local(post_id, kind, rng, url=url)
             if kind in ("thumb", "thumb720") and url in ("", "source"):
                 made = self._ugoira_thumb(post_id, kind, rng)
                 if made is not None:
@@ -1873,7 +1990,7 @@ class H(BaseHTTPRequestHandler):
                     return self._serve_file(local[0], rng, local[1])
         return self._proxy(url, rng, post_id, kind)
 
-    def _serve_local(self, post_id, kind, rng=None, gone=None):
+    def _serve_local(self, post_id, kind, rng=None, gone=None, url=None):
         """Serve our own copy of an asset, with Range support."""
         path = MC.local_path(post_id, kind)
         if not path and kind in ("thumb", "thumb720"):
@@ -1888,7 +2005,8 @@ class H(BaseHTTPRequestHandler):
         if not path:
             return self._send(gone or 404, b"", "text/plain")
         ext = os.path.splitext(path)[1][1:].lower()
-        if not self._serve_file(path, rng, FS.TYPES.get(ext, "application/octet-stream")):
+        if not self._serve_file(path, rng, FS.TYPES.get(ext, "application/octet-stream"),
+                                fixed=_fixed(url, path)):
             return self._send(gone or 404, b"", "text/plain")
 
     def _ugoira_thumb(self, post_id, kind, rng=None):
@@ -2059,7 +2177,7 @@ class H(BaseHTTPRequestHandler):
             print(f"ugoira transcode failed for {post_id}: {e}", flush=True)
             return None
 
-    def _serve_file(self, path, rng, ctype):
+    def _serve_file(self, path, rng, ctype, fixed=False):
         """Serve a local file with Range support."""
         try:
             size = os.path.getsize(path)
@@ -2083,7 +2201,7 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(length))
             self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Cache-Control", _media_cache_header(ctype))
+            self.send_header("Cache-Control", _media_cache_header(ctype, fixed))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Danbo-Cache", "hit")
             if code == 206:
@@ -2122,6 +2240,11 @@ class H(BaseHTTPRequestHandler):
         they abort/seek constantly. Buffering the whole MP4 and returning 200
         (11 MB for a typical clip) meant video simply never started on a phone.
 
+        PROXY-STREAM: large files are passed on as they arrive. They used to be
+        fetched to the end first, again for every seek, however little of the
+        clip was watched. Small ones are still read whole, so a failure halfway
+        can fall back to another copy instead of leaving a broken picture.
+
         If the CDN says the asset is gone (404/410) and this post is a preserved
         favourite, serve our own copy instead — a deleted post keeps displaying.
         """
@@ -2150,15 +2273,34 @@ class H(BaseHTTPRequestHandler):
         headers = {"User-Agent": UA, "Referer": referer}
         if rng:
             headers["Range"] = rng
+        started = False
         try:
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=12 if url.startswith("https://cdn.donmai.us/") else 45) as r:
                 status = r.status
                 ctype = r.headers.get("Content-Type", "image/jpeg")
-                clen = r.headers.get("Content-Length")
+                clen = r.headers.get("Content-Length") or ""
                 crange = r.headers.get("Content-Range")
                 accept = r.headers.get("Accept-Ranges")
-                data = r.read()
+                media = ctype.startswith(("image/", "video/"))
+                # Cache the completed response instead of starting a duplicate
+                # request for every cold load. A video range is never a complete
+                # original.
+                keep = bool(post_id and kind in MC.KINDS and status == 200 and not rng and not crange
+                            and ctype.startswith(("image/", "video/", "application/zip")))
+                extra = {"Accept-Ranges": accept or "bytes"}
+                if crange:
+                    extra["Content-Range"] = crange
+                cache = _media_cache_header(ctype, _fixed(url)) if media else "max-age=3600"
+                code = status if status in (200, 206) else 200
+                if media and clen.isdigit() and int(clen) > 256 * 1024:
+                    started = True
+                    data = self._pass_on(r, code, ctype, int(clen), extra, cache,
+                                         keep and int(clen) <= min(MC.MAX_ORIGINAL, MC.CACHE_CAP))
+                    if data is None:
+                        return
+                else:
+                    data = r.read()
         except urllib.error.HTTPError as e:
             # Gone upstream: fall back to the preserved favourite copy.
             if post_id and (e.code in (403, 404, 410, 429) or e.code >= 500):
@@ -2170,31 +2312,54 @@ class H(BaseHTTPRequestHandler):
                 extra["Content-Range"] = cr
             return self._send(e.code, b"", "text/plain", extra)
         except Exception:
+            if started:
+                self.close_connection = True      # too late for another answer
+                return
             if post_id:
                 return self._cdn_miss(post_id, kind, url, rng, 502)
             return self._send(502, b"", "text/plain")
 
-        if post_id and url.startswith("https://cdn.donmai.us/") and (
+        if not started and post_id and url.startswith("https://cdn.donmai.us/") and (
                 not data or ctype.startswith(("text/", "application/json"))):
             return self._cdn_miss(post_id, kind, url, rng, 502)
-        extra = {"Accept-Ranges": accept or "bytes"}
-        if crange:
-            extra["Content-Range"] = crange
-        cache = _media_cache_header(ctype) if (ctype or "").startswith(("image/", "video/")) else "max-age=3600"
-        if not clen:
-            extra["Content-Length"] = str(len(data))
-        self._send(status if status in (200, 206) else 200, data, ctype, extra, cache=cache)
-        # Cache the completed response instead of starting a duplicate request
-        # for every cold load. A video range is never a complete original.
-        if (post_id and kind in MC.KINDS and status == 200 and not rng and not crange
-                and ctype.startswith(("image/", "video/", "application/zip"))):
+        if not started:
+            self._send(code, data, ctype, extra, cache=cache)
+        if keep:
+            match = re.search(r"[0-9a-f]{32}", url)
+            stem = match[0] if match else hashlib.sha256(url.encode()).hexdigest()[:32]
+            ext = os.path.splitext(urllib.parse.urlsplit(url).path)[1] or ".bin"
+            save_later(post_id, kind, stem, ext, data, ctype)
+
+    def _pass_on(self, r, code, ctype, length, extra, cache, keep):
+        """Send a response on while it arrives. Returns its bytes if they are to be
+        kept and all came through, else None."""
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", cache)
+        for k, v in extra.items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command == "HEAD":
+            return None
+        kept, left = [], length
+        while left > 0:
+            block = r.read(min(65536, left))
+            if not block:
+                break
+            left -= len(block)
+            if keep:
+                kept.append(block)
             try:
-                match = re.search(r"[0-9a-f]{32}", url)
-                stem = match[0] if match else hashlib.sha256(url.encode()).hexdigest()[:32]
-                ext = os.path.splitext(urllib.parse.urlsplit(url).path)[1] or ".bin"
-                MC.store(post_id, kind, stem, ext, data, ctype)
-            except (OSError, sqlite3.Error, ValueError):
-                pass
+                self.wfile.write(block)
+            except OSError:
+                # Closed or skipped ahead. Stop here, so the rest is not fetched.
+                self.close_connection = True
+                return None
+        if left:
+            self.close_connection = True          # cut short: the client must see that
+            return None
+        return b"".join(kept) if keep else None
 
 
 def main():
@@ -2218,6 +2383,7 @@ def main():
         TC.start_worker(max_pages=40)
     except Exception as e:
         print("tagcat worker failed:", e, flush=True)
+    MC.reuse_connections()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     srv.daemon_threads = True
     print(f"danbo on http://127.0.0.1:{PORT}  db={DB}  token={'set' if TOKEN else 'none'}", flush=True)

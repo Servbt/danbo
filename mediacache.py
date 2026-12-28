@@ -4,13 +4,14 @@
 The favorites worker keeps permanent originals separately in favorite-media.
 Keep cache-only favorites protected until the worker has a durable original.
 """
+from collections import OrderedDict
 from contextlib import closing
 from pathlib import Path
 import re
 import tempfile
 
 import favorite_store as FS
-import hashlib, json, os, sqlite3, threading, time, urllib.error, urllib.request
+import hashlib, http.client, json, os, sqlite3, ssl, threading, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB = os.environ.get("DANBO_DB", os.path.join(HERE, "danbooru.db"))
@@ -51,6 +52,12 @@ def _cache_path(rel):
     return path
 
 
+# Where saved files were found before. A file's name is its hash, so the answer
+# only ever stops being true by the file going away, which is checked every time.
+_found = OrderedDict()
+_found_lock = threading.Lock()
+
+
 def local_path(post_id, kind, fallback_kinds=None):
     """Disk path for a cached kind, or None if not cached.
 
@@ -58,7 +65,11 @@ def local_path(post_id, kind, fallback_kinds=None):
     (or thumb), which is what keeps a deleted post's favourite still displaying.
     """
     kinds = [kind] + [k for k in (fallback_kinds or []) if k != kind]
+    known = (DB, str(MEDIA), str(post_id), kind)
     try:
+        path = _found.get(known)
+        if path and path.is_file() and path.stat().st_size > 0:
+            return str(path)
         with closing(_con()) as c:
             for k in kinds:
                 r = c.execute("SELECT path FROM media_cache WHERE post_id=? AND kind=?",
@@ -66,6 +77,11 @@ def local_path(post_id, kind, fallback_kinds=None):
                 if r:
                     path = _cache_path(r[0])
                     if path.is_file() and path.stat().st_size > 0:
+                        if k == kind:
+                            with _found_lock:
+                                _found[known] = path
+                                while len(_found) > 20000:
+                                    _found.popitem(last=False)
                         return str(path)
     except (ValueError, OSError, sqlite3.Error):
         pass
@@ -286,3 +302,108 @@ def evict(cap=None, dry_run=False):
             return _trim(c, cap, dry_run)
     except Exception as e:
         return {"cap": cap, "error": str(e)}
+
+
+# CDN-POOL: urllib opens a new connection for every request and, each time, reads
+# the system's certificates again. A page of results is a hundred pictures, so
+# that setup cost more than the pictures did. reuse_connections() makes urlopen()
+# reuse finished connections to the hosts below. Others behave as before.
+POOL_HOSTS = {"cdn.donmai.us", "i.pximg.net", "wimg.rule34.xxx", "us.rule34.xxx",
+         "api-cdn.rule34.xxx", "api-cdn-mp4.rule34.xxx", "rule34video.com"}
+MAX_IDLE = 16          # connections kept per host
+IDLE_SECONDS = 45      # hosts close idle ones; do not wait to be hung up on
+
+
+class _Reply:
+    """An http.client response that hands its connection back once it is read."""
+
+    def __init__(self, conn, raw, url, release):
+        self._conn, self._raw, self._release = conn, raw, release
+        self.url = url
+
+    def __getattr__(self, name):
+        return getattr(self._raw, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def info(self):
+        return self._raw.headers
+
+    def geturl(self):
+        return self.url
+
+    def close(self):
+        conn, self._conn = self._conn, None
+        if conn is None:
+            return
+        # Only a response read to its end leaves the connection clean.
+        if self._raw.isclosed() and not self._raw.will_close:
+            self._release(conn)
+        else:
+            conn.close()
+
+
+class _PooledHTTPS(urllib.request.HTTPSHandler):
+    def __init__(self, hosts=POOL_HOSTS, context=None):
+        self._shared = context or ssl.create_default_context()
+        super().__init__(context=self._shared)
+        self._hosts, self._idle, self._lock = set(hosts), {}, threading.Lock()
+
+    def _take(self, host):
+        stale = []
+        try:
+            with self._lock:
+                waiting = self._idle.get(host, [])
+                while waiting:
+                    conn, since = waiting.pop()
+                    if time.monotonic()-since < IDLE_SECONDS:
+                        return conn
+                    stale.append(conn)
+        finally:
+            for conn in stale:
+                conn.close()
+
+    def _give(self, host, conn):
+        with self._lock:
+            waiting = self._idle.setdefault(host, [])
+            if len(waiting) < MAX_IDLE:
+                waiting.append((conn, time.monotonic()))
+                return
+        conn.close()
+
+    def https_open(self, req):
+        if (req.host not in self._hosts or req.get_method() not in ("GET", "HEAD")
+                or req.data is not None or getattr(req, "_tunnel_host", None)):
+            return super().https_open(req)
+        headers = {**req.headers, **req.unredirected_hdrs}
+        headers = {k.title(): v for k, v in headers.items() if k.title() != "Connection"}
+        while True:
+            conn = self._take(req.host)
+            reused = conn is not None
+            if reused:
+                conn.sock.settimeout(req.timeout)
+            else:
+                conn = http.client.HTTPSConnection(req.host, timeout=req.timeout, context=self._shared)
+            try:
+                conn.request(req.get_method(), req.selector, headers=headers)
+                raw = conn.getresponse()
+                break
+            except (OSError, http.client.HTTPException) as e:
+                conn.close()
+                # The host may have hung up on an idle connection; that says
+                # nothing about this request, so try it on another one.
+                if reused and not isinstance(e, TimeoutError):
+                    continue
+                if isinstance(e, OSError):
+                    raise urllib.error.URLError(e)
+                raise
+        raw.msg = raw.reason          # what urllib's error handling expects
+        return _Reply(conn, raw, req.full_url, lambda c, host=req.host: self._give(host, c))
+
+
+def reuse_connections():
+    urllib.request.install_opener(urllib.request.build_opener(_PooledHTTPS()))

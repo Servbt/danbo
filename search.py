@@ -142,8 +142,72 @@ def anim_where(anim, col="p.ext"):
     return None, []
 
 
-def search(con, q, sort=None, page=0, limit=None, anim=None):
-    """Return (rows, elapsed_ms, strategy)."""
+AHEAD = 10               # pages ranked at once
+# sort -> index in that order, and how many matches can be ranked in the time it
+# takes to look one post up (measured on 1.5 million posts).
+WALKED = {"score": ("idx_posts_score", 240), "date": ("idx_posts_new", 480),
+          "date_asc": ("idx_posts_new", 480)}
+
+
+def rows_for(con, ids):
+    """Full rows for these ids, in the same order."""
+    if not ids:
+        return []
+    positions = {pid: i for i, pid in enumerate(ids)}
+    rows = con.execute(f"SELECT {COLS} FROM posts p WHERE p.id IN ("
+                       + ",".join("?"*len(ids))+")", ids).fetchall()
+    rows.sort(key=lambda r: positions[r[0]])
+    return rows
+
+
+def walk_order(con, tags, neg, expr, order, order_sql, need, posts):
+    """The first `need` or more matches of a very common search, or None when
+    ranking every match is cheaper.
+
+    COMMON-WALK: 1girl is on two posts out of three. Ranking all nine million
+    takes over a second, while going down the score index and asking each post
+    whether it matches finds a page within a few hundred. The rarer the search,
+    the further that goes and the less there is to rank, so it is only for the
+    most common ones, and it gives up if the estimate was wrong.
+    """
+    if order not in WALKED or not tags or not posts:
+        return None
+    index, ratio = WALKED[order]
+    names = tags + neg
+    # The counts are for the whole site, so compare them with the newest id.
+    newest = con.execute("SELECT max(id) FROM posts").fetchone()[0] or 1
+    counts = dict(con.execute(
+        "SELECT name, post_count FROM tags WHERE name IN ("
+        + ",".join("?"*len(names)) + ")", names))
+    share = 1.0
+    for name in names:
+        part = min(1.0, counts.get(name, 0) / newest)
+        share *= part if name in tags else 1-part
+    affordable = int(share * posts / ratio)          # posts worth looking up
+    if share * affordable < need:
+        return None
+    # Twice what was asked for, so scrolling on does not start over every page.
+    want = min(need*2, int(share * affordable))
+    ids = []
+    for pid, hit in con.execute(
+            "SELECT p.id, EXISTS(SELECT 1 FROM posts_fts WHERE posts_fts MATCH ? AND rowid=p.id) "
+            f"FROM posts p INDEXED BY {index} ORDER BY {order_sql} LIMIT ?",
+            (expr, int(want / share * 1.5))):
+        if hit:
+            ids.append(pid)
+            if len(ids) >= want:
+                break
+    return ids if len(ids) >= need else None
+
+
+def search(con, q, sort=None, page=0, limit=None, anim=None, ahead=None, posts=None):
+    """Return (rows, elapsed_ms, strategy).
+
+    `ahead`, when given, is a dict that receives the ranking around this page:
+    ids, the offset of the first one, and whether the results end with them. The
+    caller can take the following pages from it with rows_for().
+    `posts` is how many posts there are, if known: see walk_order.
+    """
     LIM = limit or LIMIT
     tags, neg, filt = parse_query(q)
     order = sort or filt.get("order") or "score"
@@ -298,6 +362,15 @@ def search(con, q, sort=None, page=0, limit=None, anim=None):
     # discarded hits. The legacy path below works before the online build finishes.
     if con.execute("SELECT 1 FROM meta WHERE k='rank_ready' AND v='1'").fetchone():
         descending = order not in ("old", "date_asc")
+        if not extra:
+            ids = walk_order(con, tags, neg, expr, order, order_sql, off+LIM, posts)
+            if ids is not None:
+                if ahead is not None:
+                    ahead.update(ids=ids, start=0, ended=False)
+                return rows_for(con, ids[off:off+LIM]), (time.time()-t0)*1000, "compact"
+        # RANK-AHEAD: these sorts read every match whatever the limit, so ten pages
+        # cost the same as one. Scrolling used to repeat the whole ranking per page.
+        take, start = LIM, off
         if order in ("id", "new", "old") and not extra:
             sql = "SELECT rowid FROM posts_fts WHERE posts_fts MATCH ? ORDER BY rowid "
             sql += "DESC" if descending else "ASC"
@@ -317,17 +390,17 @@ def search(con, q, sort=None, page=0, limit=None, anim=None):
             rank = order_sql
             if order in ("id", "new", "old"):
                 rank = "posts_fts.rowid " + ("DESC" if descending else "ASC")
+            if ahead is not None:
+                take = LIM*AHEAD
+                start = off - off % take
             sql = ("SELECT p.id FROM posts_fts CROSS JOIN post_rank p ON p.id=posts_fts.rowid "
                    "WHERE posts_fts MATCH ?" + band + extra + " ORDER BY " + rank)
             bind.extend(args)
-        ids = [r[0] for r in con.execute(sql+" LIMIT ? OFFSET ?", bind+[LIM,off])]
-        rows = []
-        if ids:
-            positions = {pid:i for i,pid in enumerate(ids)}
-            rows = con.execute(f"SELECT {COLS} FROM posts p WHERE p.id IN ("
-                               + ",".join("?"*len(ids))+")",ids).fetchall()
-            rows.sort(key=lambda r:positions[r[0]])
-        return rows, (time.time()-t0)*1000, "compact"
+        ids = [r[0] for r in con.execute(sql+" LIMIT ? OFFSET ?", bind+[take,start])]
+        if ahead is not None and take > LIM:
+            ahead.update(ids=ids, start=start, ended=len(ids) < take)
+            ids = ids[off-start:off-start+LIM]
+        return rows_for(con, ids), (time.time()-t0)*1000, "compact"
 
     # Orders that map to an existing index, so they can be walked rank-first.
     # `random` is handled above: it must consider a sample, not a sorted walk.

@@ -404,6 +404,9 @@ body{padding-bottom:calc(var(--tabs) + env(safe-area-inset-bottom))}
 .strip{display:flex;gap:4px;height:70px;padding:5px 6px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
 .strip::-webkit-scrollbar{display:none}
 .strip:empty{display:none}
+/* room for the posts whose buttons are not there yet, see STRIP-WINDOW */
+.strip:not(:empty)::before,.strip:not(:empty)::after{content:"";flex:none;width:calc(var(--before,0)*(var(--sb,60px) + 4px));margin-right:-4px}
+.strip:not(:empty)::after{width:calc(var(--after,0)*(var(--sb,60px) + 4px));margin:0 0 0 -4px}
 .strip button{flex:none;width:60px;height:60px;padding:0;border:0;border-radius:5px;background:var(--card);overflow:hidden;opacity:.5;transition:opacity .12s}
 .strip button[aria-current]{opacity:1;box-shadow:0 0 0 3px var(--acc)}
 @media(hover:hover){.strip button:hover{opacity:1}}
@@ -563,7 +566,7 @@ html.viewing #toasts{left:50%;bottom:calc(86px + env(safe-area-inset-bottom))}
  /* RECS-MOBILE-ORDER: picture, who made it, what you can do, related, details. */
  .vlayout{grid-template-columns:minmax(0,1fr);grid-template-rows:none;grid-template-areas:"media" "head" "actions" "recs" "info"}
  .vmedia{--stage:clamp(280px,66svh,700px);position:static}
- .strip{height:52px;padding:4px}.strip button{width:44px;height:44px}
+ .strip{height:52px;padding:4px;--sb:44px}.strip button{width:44px;height:44px}
  .vhead{padding:13px 14px 0}#vtitle{font-size:23px;padding-top:2px}
  .vactions{padding:12px 14px 16px}.vactions .btn{height:50px}.vactions .icon{width:52px}
  .vinfo{padding:4px 14px calc(30px + env(safe-area-inset-bottom))}
@@ -939,6 +942,34 @@ const cache=new Map();
 
 const imgUrl=(u,id,kind)=>'/img?u='+encodeURIComponent(u||'')+(id?'&id='+id:'')+(kind?'&c='+encodeURIComponent(kind):'')+K;
 const esc=s=>(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+/* POSTS-FIRST: a search answers in up to three lines: the first thumbnails, the
+   posts, and for very common tags the total, which takes longer to count than the
+   posts take to find. The posts are handed over as soon as they are here; `later`
+   then settles with the total. */
+async function readSteps(body,ctl){
+ const reader=body.getReader(), decoder=new TextDecoder();
+ let text='', ended=false;
+ async function line(){
+  while(true){
+   const end=text.indexOf('\n');
+   if(end>=0){const row=text.slice(0,end);text=text.slice(end+1);if(row)return JSON.parse(row);continue}
+   if(ended){const row=text;text='';return row?JSON.parse(row):null}
+   const {done,value}=await reader.read();
+   ended=done;
+   text+=decoder.decode(value,{stream:!done});
+  }
+ }
+ let row=await line();
+ if(row?.previews){
+  if(!ctl.signal.aborted)for(const [id,url] of row.previews){
+   const img=new Image();
+   img.src=imgUrl(url,id,'thumb720');
+  }
+  row=await line();
+ }
+ if(row?.counting)row.later=line().catch(()=>null);
+ return row||{error:'bad response'};
+}
 async function api(path, timeoutMs, ctl=new AbortController()){
  // Background polling is not something you are waiting for, so the box stays shut.
  const quiet=path.startsWith('/api/grid-updates');
@@ -950,27 +981,8 @@ async function api(path, timeoutMs, ctl=new AbortController()){
  try{
   const r = await fetch(path+(path.includes('?')?'&':'?')+'k='+encodeURIComponent(TOK||''),
                         {signal:ctl.signal});
-  if(r.body && r.headers.get('Content-Type')?.startsWith('application/x-ndjson')){
-   const reader=r.body.getReader(), decoder=new TextDecoder();
-   let text='', started=false;
-   while(true){
-    const {done,value}=await reader.read();
-    text+=decoder.decode(value,{stream:!done});
-    const end=text.indexOf('\n');
-    if(!started && end>=0){
-     const first=JSON.parse(text.slice(0,end));
-     text=text.slice(end+1);
-     started=true;
-     if(!ctl.signal.aborted){
-      for(const [id,url] of first.previews){
-       const img=new Image();
-       img.src=imgUrl(url,id,'thumb720');
-      }
-     }
-    }
-    if(done)return JSON.parse(text);
-   }
-  }
+  if(r.body && r.headers.get('Content-Type')?.startsWith('application/x-ndjson'))
+   return await readSteps(r.body,ctl);
   try{return await r.json()}catch(e){return {error:'bad response ('+r.status+')'}}
  }catch(e){
   return {error: e.name==='AbortError' ? 'request timed out' : ('network: '+e.message)}
@@ -1020,9 +1032,9 @@ function updateCollectionHeading(){
  renderTokens();
 }
 
-let gridTotal=null, gridCapped=false;
+let gridTotal=null, gridCapped=false, gridCounting=false;
 function renderCount(){
- $('collectionCount').textContent=gridTotal!=null
+ $('collectionCount').textContent=gridCounting?'Counting…':gridTotal!=null
   ? Number(gridTotal).toLocaleString()+(gridCapped?'+':'')+(Number(gridTotal)===1?' post':' posts')
   : posts.length.toLocaleString()+' loaded';
 }
@@ -1152,7 +1164,7 @@ async function run(reset,noPush){
    // Favourites are instead filtered on the client in render(), which is exact
    // and instant because the rows are already in hand.
    const animQ=(src!=='rule34'&&animFilter&&viewMode!=='favs')?`&anim=${animFilter}`:'';
-   d=await api(`${base}?q=${encodeURIComponent(q0)}&sort=${sortEl.value}&page=${requestedPage}&n=${n}&src=${src}${extra}${animQ}&progressive=1`,20000,request);
+   d=await api(`${base}?q=${encodeURIComponent(q0)}&sort=${sortEl.value}&page=${requestedPage}&n=${n}&src=${src}${extra}${animQ}&progressive=2`,20000,request);
    if(request!==gridRequest)return;
    if(reusable&&d&&!d.error){
     cache.set(ck,{data:d,time:Date.now()});
@@ -1229,12 +1241,26 @@ async function run(reset,noPush){
   }
   // the grid now holds real results: remember them for rec-list round-trips
   rememberGrid();
-  const count=d.total??(viewMode==='search' && !q0 && src==='danbo'?d.archive:null);
-  gridTotal=count;gridCapped=!!d.capped;
-  renderCount();
-  meta.textContent=(d.total!=null?d.total.toLocaleString()+(d.capped?'+':'')+' matches, ':'')
-   +list.length.toLocaleString()+' loaded. Last search took '+Math.round(d.ms||0)+' ms'
-   +(d.strategy?' ('+d.strategy+')':'')+'. '+(d.archive||0).toLocaleString()+' posts indexed.';
+  const showCount=()=>{
+   const known=gridTotal, count=d.total??(viewMode==='search' && !q0 && src==='danbo'?d.archive:null);
+   gridCounting=!!d.later&&known==null;
+   // While a further page is being counted, the total already shown still holds.
+   if(!d.later||known==null){gridTotal=count;gridCapped=!!d.capped}
+   renderCount();
+   meta.textContent=(d.total!=null?d.total.toLocaleString()+(d.capped?'+':'')+' matches, ':'')
+    +(viewPosts._main||posts).length.toLocaleString()+' loaded. Last search took '+Math.round(d.ms||0)+' ms'
+    +(d.strategy?' ('+d.strategy+')':'')+'. '+(d.archive||0).toLocaleString()+' posts indexed.';
+  };
+  if(reset)gridTotal=null;
+  showCount();
+  d.later?.then(end=>{
+   delete d.later;                       // the kept answer is complete from here on
+   if(!end&&cache.get(ck)?.data===d)cache.delete(ck);   // cut off: ask again next time
+   d.total=end?.total??null;d.capped=!!end?.capped;
+   if(version!==gridVersion)return;
+   showCount();
+   if(viewerPost&&activeCtx==='_main')renderPosition();
+  });
   showMore(atEnd&&list.length>PAGE_SIZE/5?'end':'');
  }catch(e){
   meta.textContent='error: '+(e&&e.message?e.message:e);
@@ -2618,7 +2644,7 @@ async function openView(id,ctx){
  if(i<0)return;
  activeCtx=ctx||'_main';
  viewPosts[activeCtx]=list;
- posts=list;curIdx=i;
+ posts=list;curIdx=i;heading=1;
  // openView remote guard: remote favourites come back as full payloads from
  // their own table. Recommendations and hydration are local-only operations
  // keyed on a local post id, so neither may run for them.
@@ -2712,10 +2738,35 @@ function clearViewerImage(img){
  const pending=viewerLoads.get(img);
  viewerLoads.delete(img);
  delete img.dataset.viewerKey;
- if(pending)pending.removeAttribute('src');
+ if(pending){pending.removeAttribute('src');pending.middle?.removeAttribute('src')}
  img.onerror=null;
  img.classList.remove('viewer-preview');
  img.removeAttribute('src');
+}
+
+const BIG_FILE=1024*1024;
+const isStill=url=>/\.(?:jpe?g|webp|png|avif)(?:[?#]|$)/i.test(url||'');
+/* NEXT-READY: once this picture is complete, fetch the one you are heading for, so
+   the next swipe shows it at once. Only the file, which is not a view: nothing is
+   added to History. One post, and its 850px copy if the original is big. Not when
+   the browser asks to save data or the connection is slow. */
+let nextFile=null, heading=1;
+function dropNext(){
+ if(nextFile&&!nextFile.complete)nextFile.removeAttribute('src');
+ nextFile=null;
+}
+function readyNext(){
+ const net=navigator.connection;
+ if(net&&(net.saveData||/2g/.test(net.effectiveType||'')))return;
+ const p=posts[nextAllowed(curIdx,heading)];
+ if(curIdx<0||!p||p.checking||p.audit_status||p.public_preview||!/^(?:jpe?g|webp|png|avif|gif)$/i.test(p.ext||''))return;
+ const big=!(p.size>0&&p.size<=BIG_FILE);
+ const url=!big?p.original&&imgUrl(p.original,p.id,'original'):isStill(p.sample)&&imgUrl(p.sample,p.id,'sample');
+ if(!url||nextFile?.src===new URL(url,location.href).href)return;
+ dropNext();
+ nextFile=new Image();
+ nextFile.fetchPriority='low';
+ nextFile.src=url;
 }
 
 async function loadViewerImage(img,p,unavailable){
@@ -2728,6 +2779,17 @@ async function loadViewerImage(img,p,unavailable){
  if(p.thumb || p.thumb720){
   img.classList.add('viewer-preview');
   loadPreview(img,p);
+ }
+ /* SHARP-SOON: a big original takes seconds on a phone. Its 850px copy is sharp
+    enough to look at and is here long before, so show that in between. */
+ if(p.size>BIG_FILE && isStill(p.sample) && p.sample!==p.original){
+  const middle=pending.middle=new Image();
+  middle.src=imgUrl(p.sample,p.id,'sample');
+  middle.decode().then(()=>{
+   if(viewerLoads.get(img)!==pending)return;
+   img.onerror=null;
+   img.src=middle.src;
+  }).catch(()=>{});
  }
  // Decode offscreen so a slow or broken original never replaces a good still.
  const seen=new Set();
@@ -2748,6 +2810,7 @@ async function loadViewerImage(img,p,unavailable){
   img.src=pending.src;
   rememberPreview(p,pending.src);
   if(img===vimg && kind==='original')recoveryOriginalReady(p);
+  if(viewerPost===p)readyNext();
   return;
  }
  clearViewerImage(img);
@@ -2761,6 +2824,13 @@ function sizeToPost(img,p){
  const known=p.w>0 && p.h>0 && !p.public_preview && !p.x_source;
  img.classList.toggle('sized',known);
  if(known){img.style.setProperty('--ar',(p.w/p.h).toFixed(5));img.style.setProperty('--pw',p.w)}
+}
+/* Taking a player off the page does not stop its download. Emptying it does. */
+function dropVideo(video){
+ video.pause();
+ video.remove();
+ video.removeAttribute('src');
+ video.load();
 }
 // The one player moves between the stage and full screen, so look in both.
 const stagedVideo=()=>$('vstage').querySelector('video')||fsview.querySelector('video');
@@ -2781,7 +2851,7 @@ function setStage(p){
  stage.classList.remove('gone');
  notice.textContent='';
  const old=stagedVideo();
- if(old){old.pause();old.remove()}
+ if(old)dropVideo(old);
  if(video||!url)clearViewerImage(vimg);
  vimg.hidden=video||!url;
  vimg.style.display=vimg.hidden?'none':'';
@@ -3033,6 +3103,11 @@ function setViewerFavorite(on){
  if(typeof fsFavSync==='function') fsFavSync();
 }
 
+function renderPosition(){
+ const total=activeCtx==='_main'&&gridTotal!=null&&!hideGone&&gridTotal>=posts.length?gridTotal.toLocaleString()+(gridCapped?'+':''):posts.length.toLocaleString();
+ vpos.textContent=curIdx<0?'':(curIdx+1).toLocaleString()+' of '+total;
+ $('fspos').textContent=vpos.textContent;
+}
 function renderView(p=posts[curIdx]){
  if(!p)return;
  const changed=viewerPost?.id!==p.id;
@@ -3069,8 +3144,7 @@ function renderView(p=posts[curIdx]){
  $('vsource').textContent=source+' #'+postId+by;
  $('vfollow').hidden=remote||!artists.length;
  $('vfollow').dataset.artist=artists[0]||'';
- const total=activeCtx==='_main'&&gridTotal!=null&&!hideGone&&gridTotal>=posts.length?gridTotal.toLocaleString()+(gridCapped?'+':''):posts.length.toLocaleString();
- vpos.textContent=standalone?'':(curIdx+1).toLocaleString()+' of '+total;
+ renderPosition();
  $('vprev').hidden=standalone;
  $('vnext').hidden=standalone;
  $('vprev').disabled=curIdx<=0;
@@ -3322,18 +3396,22 @@ function isRemotePost(p){
 /* STRIP-IN-PLACE: paging used to rebuild every thumbnail for each step, which gets
    slow and flickers a few hundred posts in. Move the marker, and add only the
    posts that have arrived since. */
-let stripList=null;
+/* STRIP-WINDOW: it also used to hold a button for every loaded post, which made
+   opening one slower the further you had scrolled. Now it holds those around the
+   current post and grows as you scroll it; empty space keeps the full length. */
+const STRIP_SPAN=30;
+let stripList=null, stripFrom=0;
+const stripEnd=()=>stripFrom+strip.children.length;
 function syncStrip(){
- const old=strip.children.length;
- if(stripList!==posts||!old||posts.length<old||curIdx<0)return buildStrip();
+ if(stripList!==posts||!strip.children.length||posts.length<stripEnd()||curIdx<stripFrom||curIdx>=stripEnd())return buildStrip();
  const focused=strip.contains(document.activeElement);
- if(posts.length>old)strip.append(stripButtons(old));
+ growStrip(curIdx-STRIP_SPAN/2,curIdx+STRIP_SPAN/2);
  const was=strip.querySelector('[aria-current]');
  if(was){was.removeAttribute('aria-current');was.tabIndex=-1}
  markStrip(focused);
 }
 function markStrip(focused){
- const current=strip.children[curIdx];
+ const current=strip.children[curIdx-stripFrom];
  current.setAttribute('aria-current','true');
  current.tabIndex=0;
  strip.scrollLeft+=current.getBoundingClientRect().left-strip.getBoundingClientRect().left-(strip.clientWidth-current.offsetWidth)/2;
@@ -3344,12 +3422,40 @@ function buildStrip(){
  strip.replaceChildren();
  stripList=posts;
  if(curIdx<0||posts.length<2)return;
- strip.append(stripButtons(0));
+ stripFrom=Math.max(0,curIdx-STRIP_SPAN);
+ strip.append(stripButtons(stripFrom,curIdx+STRIP_SPAN));
+ padStrip();
  markStrip(focused);
 }
-function stripButtons(from){
+// Make sure posts from..to have their buttons.
+function growStrip(from,to){
+ from=Math.max(0,Math.floor(from));to=Math.min(posts.length,Math.ceil(to));
+ if(to>stripEnd())strip.append(stripButtons(stripEnd(),to+STRIP_SPAN));
+ if(from<stripFrom){
+  const start=Math.max(0,from-STRIP_SPAN);
+  strip.prepend(stripButtons(start,stripFrom));
+  stripFrom=start;
+ }
+ padStrip();
+}
+function padStrip(){
+ strip.style.setProperty('--before',stripFrom);
+ strip.style.setProperty('--after',Math.max(0,posts.length-stripEnd()));
+}
+let stripScroll=0;
+strip.addEventListener('scroll',()=>{
+ if(stripScroll)return;
+ stripScroll=requestAnimationFrame(()=>{
+  stripScroll=0;
+  if(stripList!==posts||!strip.children.length)return;
+  const each=strip.firstElementChild.nextElementSibling.offsetLeft-strip.firstElementChild.offsetLeft||64;
+  const first=strip.scrollLeft/each;
+  growStrip(first-8,first+strip.clientWidth/each+8);
+ });
+},{passive:true});
+function stripButtons(from,to){
  const fragment=document.createDocumentFragment();
- posts.slice(from).forEach((p,k)=>{
+ posts.slice(from,to).forEach((p,k)=>{
   const i=from+k;
   const button=document.createElement('button');
   button.type='button';button.dataset.i=i;
@@ -3433,7 +3539,8 @@ function closeView(noHistory){
  const last=viewerPost, opener=viewerOpener;
  clearViewerImage(vimg);
  const video=$('vstage').querySelector('video');
- if(video){video.pause();video.remove()}
+ if(video)dropVideo(video);
+ dropNext();
  delete $('vstage').dataset.media;
  viewerPost=null;
  recoveryCheck=null;
@@ -3492,8 +3599,11 @@ async function step(d){
   n=nextAllowed(curIdx,d);
  }
  if(n<0)return;
+ heading=d>0?1:-1;
  curIdx=n;
  const p=posts[curIdx];
+ // Anything still on its way for another post would only slow this one down.
+ if(nextFile&&!nextFile.src.includes('&id='+p.id+'&'))dropNext();
  renderView();
  noteView();
  if(!isRemotePost(p))await hydratePost(p);
@@ -3956,7 +4066,9 @@ function scrollMetrics(){
 }
 
 // Fetch the next page while it is still well below the fold on a tall screen.
-const loadAhead=()=>Math.max(900,innerHeight*1.5);
+// Pages after the first are cheap for the server now, so start early enough that a
+// quick scroll does not catch up with them.
+const loadAhead=()=>Math.max(1800,innerHeight*3);
 function maybeLoadMore(){
  if(atEnd || loading || moreFailed) return;
  const home = $('home');

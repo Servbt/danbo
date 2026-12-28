@@ -15,6 +15,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 
 import crawl
 
@@ -75,6 +76,7 @@ def signature(data):
 
 
 def probe(url, preview):
+    _local.length = None
     parts = urllib.parse.urlsplit(url)
     if parts.scheme != "https" or parts.netloc not in crawl._MEDIA_HOSTS:
         return "unresolved", None
@@ -82,13 +84,20 @@ def probe(url, preview):
         "Referer": crawl._MEDIA_HOSTS[parts.netloc], "Range": "bytes=0-63"})
     try:
         with Paced().open(req, timeout=10) as res:
-            kind = signature(res.read(64))
+            header = res.read(64)
+            kind = signature(header)
             mime = res.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            if preview and crawl.mislabeled_fantia_jpeg(url, mime, header):
+                mime = "image/jpeg"
             if (res.status not in (200, 206) or not kind or
                     mime not in (crawl._MEDIA_TYPES[kind], "application/octet-stream")
                     or (preview and kind not in ("jpg","png","gif","webp"))):
                 return "unresolved", res.status
             _local.url = url
+            total = (res.headers.get("Content-Range", "").partition("/")[2] if res.status == 206
+                     else res.headers.get("Content-Length", ""))
+            if total.isdigit():
+                _local.length = int(total)
             return ("preview_only" if preview else "available"), res.status
     except urllib.error.HTTPError as exc:
         exc.close()
@@ -105,13 +114,38 @@ def failure(code):
     return "unresolved", code
 
 
+_albums = OrderedDict()
+
+
+def check_album(items, size):
+    """Compare total byte counts from small probes. Never select by album order."""
+    if not size or not 2 <= len(items) <= 12:
+        return "unresolved", None
+    key = tuple(url for url, _ in items)
+    def fetch():
+        lengths = []
+        for url in key:
+            status, code = probe(url, False)
+            if status != "available" or not _local.length:
+                return ()
+            lengths.append((_local.length, code))
+        return tuple(lengths)
+    lengths = crawl._cached_lookup(key, fetch, False, cache=_albums)
+    _local.url = _local.poster = None
+    matches = [(pair, code) for pair, (length, code) in zip(items, lengths) if length == size]
+    if len(matches) != 1:
+        return failure(_local.error)
+    (_local.url, _local.poster), code = matches[0]
+    return "available", code
+
+
 def check(row):
     source, ext, w, h, size = row
     source = (source or "").strip()
     ext = crawl._format(ext)
     _local.error = None
     try:
-        copy = crawl.source_copy(source, ext, w, h)
+        copy = crawl.source_copy(source, ext, w, h, size=size)
         if copy:
             return probe(copy[1], False)
         page = crawl.public_page(source)
@@ -122,16 +156,25 @@ def check(row):
             matches = [f for f in files if size and f[3] == size]
             if len(matches) == 1:
                 return probe(matches[0][0], False)
+            if len(files) > 1:
+                result = check_album([(f[0], None) for f in files], size)
+                if result[0] == "available":
+                    return result
             if ref:
                 return failure(_local.error)
         if page:
             images = crawl.page_images(page)
             if len(images) == 1:
                 return probe(images[0], not page[2])
+            if page[2] and len(images) > 1:
+                return check_album([(url, None) for url in images], size)
             return failure(_local.error)
         if crawl._X_STATUS.match(source):
             media = crawl.x_display(source, ext, w, h)
             if not media:
+                candidates = crawl.x_candidates(source, ext, cached_only=True)
+                if len(candidates) > 1:
+                    return check_album([(url, poster) for url, poster, _, _ in candidates], size)
                 return failure(_local.error)
             _local.poster = media[1]
             result = probe(media[0], False)

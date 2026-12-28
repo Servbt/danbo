@@ -377,9 +377,9 @@ def local_thumbnail(pid, path, digest):
     return None
 
 
-def source_rendition(source, ext, w, h, *, cached_only=True):
+def source_rendition(source, ext, w, h, size=None, *, cached_only=True):
     """Keep display-only renditions and public covers separate from originals."""
-    copy = crawl.source_copy(source, ext, w, h, cached_only=cached_only)
+    copy = crawl.source_copy(source, ext, w, h, cached_only=cached_only, size=size)
     if copy:
         return {"public_preview": True, "source_copy": copy[0], "original": "source-copy",
                 "sample": "", "thumb360": "source-copy", "thumb720": "source-copy"}
@@ -442,7 +442,7 @@ def audit_rendition(pid, source, ext, w, h, size):
     preview = status == "preview_only"
     if not url:
         # Direct files and results collected before the worker saved routes.
-        direct = source_rendition(source, ext, w, h)
+        direct = source_rendition(source, ext, w, h, size)
         if direct:
             return dict(direct, audit_status=status)
         if not preview and crawl._X_STATUS.match(source):
@@ -530,13 +530,15 @@ def post_payload(con, r, favs, big=False, follows=None, light=False, priority=Fa
     source = (r[10] or "").strip()
     ugoira = r[3] == "zip" and pixiv_zip(source)
     ur = S.urls(md5, r[3], r[5], r[6]) or {}
-    if not saved and not md5 and not ugoira and crawl.supported_source(source):
+    needs_source = not saved and not md5 and not ugoira
+    unsupported = needs_source and not crawl.supported_source(source)
+    if needs_source and not unsupported:
         # Another post from this tweet can have a matching original. Try that
         # exact attachment first even if the status metadata is already cached.
         if not retry:
             ur = audit_rendition(r[0], source, r[3], r[5], r[6], r[4]) or {}
         if not ur and not retry and S.source_failed(r[0], r[10]):
-            ur = source_rendition(source, r[3], r[5], r[6])
+            ur = source_rendition(source, r[3], r[5], r[6], r[4])
         if not ur:
             if retry:
                 S._MD5_RETRY.pop((r[0], r[10], None), None)
@@ -563,6 +565,7 @@ def post_payload(con, r, favs, big=False, follows=None, light=False, priority=Fa
         "favs": r[9], "w": r[5], "h": r[6], "size": r[4], "ext": r[3],
         "source": r[10] or "", "tags": tags,
         "source_host": source_host(r[10] or ""),
+        **({"unsupported_source": True} if unsupported and source else {}),
         "source_safe": source_safe(r[10] or "", tags),
         # PIXIV-SOURCE-LINK-PAYLOAD: when the source is a bare Pixiv CDN image,
         # give the UI the artwork page instead so the link is worth clicking.
@@ -832,9 +835,9 @@ class H(BaseHTTPRequestHandler):
             for pid in ids:
                 if pid in pending:
                     continue  # The hash can be committed just before the original is cached.
-                row = con.execute("SELECT md5,ext,w,h,source FROM posts WHERE id=?", (pid,)).fetchone()
+                row = con.execute("SELECT md5,ext,w,h,source,size FROM posts WHERE id=?", (pid,)).fetchone()
                 if row:
-                    urls = S.urls(*row[:4]) or source_rendition(row[4], *row[1:4])
+                    urls = S.urls(*row[:4]) or source_rendition(row[4], *row[1:4], row[5])
                     if urls:
                         updates.append(dict(id=pid, **urls))
             return self._send(200, json.dumps(dict(posts=updates, pending=list(pending))))
@@ -1470,7 +1473,7 @@ class H(BaseHTTPRequestHandler):
             pid = p.get("id", [""])[0]
             if not re.fullmatch("[0-9]{1,16}", pid):
                 return self._send(400, "{}")
-            row = db().execute("SELECT source,ext,w,h FROM posts WHERE id=?", (pid,)).fetchone()
+            row = db().execute("SELECT source,ext,w,h,size FROM posts WHERE id=?", (pid,)).fetchone()
             with _source_slots:
                 media = source_rendition(*row, cached_only=False) if row else {}
             return self._send(200 if media else 404, json.dumps(media))
@@ -1692,7 +1695,7 @@ class H(BaseHTTPRequestHandler):
                 return self._public_image(url, source_copy=True, compact=kind != "original", audited=True)
         elif marker == "source-copy":
             with _source_slots:
-                copy = crawl.source_copy(*row[:4])
+                copy = crawl.source_copy(*row[:4], size=row[4])
             if not copy:
                 return self._send(404, b"", "text/plain")
             url = copy[1]
@@ -1771,6 +1774,8 @@ class H(BaseHTTPRequestHandler):
                     if r.status != 200 or not ext or size > limit:
                         return self._send(502, b"", "text/plain")
                     data = r.read(limit + 1)
+                if crawl.mislabeled_fantia_jpeg(url, mime, data):
+                    ext, mime = "jpg", "image/jpeg"
                 if len(data) > limit or not crawl.valid_media_bytes(data, ext, size or len(data)):
                     return self._send(502, b"", "text/plain")
             except (OSError, HTTPException, ValueError):

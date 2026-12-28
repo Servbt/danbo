@@ -103,6 +103,7 @@ _MEDIA_HOSTS = {"pbs.twimg.com": "https://x.com/",
                 "video.twimg.com": "https://x.com/",
                 "cdn.donmai.us": "https://danbooru.donmai.us/"}
 _PUBLIC_HOSTS = {
+    "torot.net": "https://torot.net/",
     "64.media.tumblr.com": "https://www.tumblr.com/",
     "images.plurk.com": "https://www.plurk.com/",
     "c.fantia.jp": "https://fantia.jp/",
@@ -114,6 +115,7 @@ _PUBLIC_HOSTS = {
     "cdn.poipiku.com": "https://poipiku.com/",
 }
 _COPY_HOSTS = {
+    "cdn.bsky.app": "https://bsky.app/",
     "64.media.tumblr.com": "https://www.tumblr.com/",
     "i.pximg.net": "https://www.pixiv.net/",
     "downloads.fanbox.cc": "https://www.fanbox.cc/",
@@ -128,7 +130,7 @@ _MEDIA_TYPES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif",
                 "webp": "image/webp", "webm": "video/webm", "mp4": "video/mp4",
                 "zip": "application/zip"}
 _MAX_SOURCE = 64 * 1024 * 1024
-_MEDIA_PREFIXES = tuple("https://" + host + "/" for host in _MEDIA_HOSTS)
+_MEDIA_PREFIXES = tuple("https://" + host + "/" for host in _MEDIA_HOSTS if host != "torot.net")
 
 
 def _format(ext):
@@ -160,6 +162,13 @@ def valid_media_bytes(data, ext, size):
     return False
 
 
+def mislabeled_fantia_jpeg(url, mime, data):
+    """Some public Fantia covers are served as image/png after JPEG conversion."""
+    return (mime == "image/png" and data.startswith(b"\xff\xd8\xff")
+            and re.fullmatch(r"https://c\.fantia\.jp/uploads/post/file/[0-9]+/[\w.-]+",
+                             url.partition("?")[0]) is not None)
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -174,6 +183,7 @@ def source_opener():
 # Open Graph covers need not depict the archived attachment. Only sites that
 # publish attachment URLs participate in byte-for-byte recovery.
 _PAGE_RULES = (
+    (r"torot\.net/log/(\d+)", r"torot\.net/images/thumb_l_image_{id}_\d+\.jpg", False),
     (r"[a-zA-Z0-9-]+\.tumblr\.com/post/\d+(?:/[\w-]+)?",
      r"64\.media\.tumblr\.com/(?:[a-f0-9]{32}/)?(?:tumblr_[\w-]+|[a-f0-9-]+/s\d+x\d+/[a-f0-9]+)\.(?:jpe?g|png|gif|webp)", False),
     (r"(?:www\.)?plurk\.com/p/[A-Za-z0-9]+", r"images\.plurk\.com/[A-Za-z0-9]+\.\w+", True),
@@ -361,6 +371,9 @@ def attachment_ref(source):
     m = re.fullmatch(r"https?://(?:www\.bilibili\.com/opus|t\.bilibili\.com)/(\d+)", path, re.ASCII)
     if m:
         return "Bilibili", m[1], None
+    m = re.fullmatch(r"https?://(?:www\.)?yande\.re/post/show/(\d+)(?:/[\w%-]+)?", path, re.ASCII)
+    if m:
+        return "Yande.re", m[1], None
     m = re.fullmatch(r"https?://pawoo\.net/@([\w.-]+)/(\d+)", path, re.ASCII)
     if m:
         return "Pawoo", m[2], m[1]
@@ -369,6 +382,7 @@ def attachment_ref(source):
 def attachment_files(ref, *, cached_only=False):
     name, ident, selector = ref
     api, origin = {
+        "Yande.re": (f"https://yande.re/post.json?tags=id%3A{ident}", "https://yande.re/"),
         "Pixiv": (f"https://www.pixiv.net/ajax/illust/{ident}/pages", "https://www.pixiv.net/"),
         "Pawoo": (f"https://pawoo.net/api/v1/statuses/{ident}", "https://pawoo.net/"),
         "Bilibili": (f"https://api.bilibili.com/x/polymer/web-dynamic/v1/detail?id={ident}",
@@ -383,7 +397,17 @@ def attachment_files(ref, *, cached_only=False):
                 return ()
             data = json.loads(r.read(2 << 20))
         files = []
-        if name == "Pixiv":
+        if name == "Yande.re":
+            if not isinstance(data, list) or len(data) != 1:
+                return ()
+            item = data[0]
+            url = item.get("file_url") or ""
+            if (str(item.get("id")) != ident or item.get("status") != "active" or len(url) > 2048
+                    or not re.fullmatch(r"https://files\.yande\.re/image/[a-f0-9]{32}/yande\.re%20"
+                                        + ident + r"(?:%20[\w%.-]+)?\.(?:jpe?g|png|gif|webp)", url, re.ASCII)):
+                return ()
+            files.append((url, item.get("width"), item.get("height"), item.get("file_size")))
+        elif name == "Pixiv":
             if data.get("error"):
                 return ()
             for item in (data.get("body") or [])[:500]:
@@ -420,7 +444,51 @@ def attachment_files(ref, *, cached_only=False):
     return files
 
 
-def source_copy(source, ext, w, h, *, cached_only=False):
+def bluesky_file(page, w, h, size=None, *, cached_only=False):
+    """Bind each public image to its post and blob, including multi-image embeds."""
+    _, _, _, _, actor, _, key = page[0].split("/")
+    uri = f"at://{actor}/app.bsky.feed.post/{key}"
+    api = "https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?" + urllib.parse.urlencode(
+        {"uri":uri, "depth":0, "parentHeight":0})
+
+    def fetch():
+        req = urllib.request.Request(api, headers={"User-Agent": UA, "Accept":"application/json"})
+        with source_opener().open(req, timeout=6) as r:
+            post = json.loads(r.read(1 << 20))["thread"]["post"]
+        author = post["author"]
+        did = author["did"]
+        if (actor not in (did, author["handle"]) or not re.fullmatch(r"did:plc:[a-z0-9]+", did)
+                or post["uri"] != f"at://{did}/app.bsky.feed.post/{key}"):
+            return ()
+        view = post["embed"]
+        record = post["record"]["embed"]
+        if view.get("$type") == "app.bsky.embed.recordWithMedia#view":
+            view, record = view["media"], record["media"]
+        if view.get("$type") != "app.bsky.embed.images#view":
+            return ()
+        images = []
+        for item, raw in zip(view["images"][:4], record["images"]):
+            blob = raw["image"]
+            cid = blob["ref"]["$link"]
+            link = item["fullsize"]
+            if (not re.fullmatch("[a-z0-9]+", cid)
+                    or link not in (f"https://cdn.bsky.app/img/feed_fullsize/plain/{did}/{cid}",
+                                    f"https://cdn.bsky.app/img/feed_fullsize/plain/{did}/{cid}@jpeg")):
+                return ()
+            dims = item.get("aspectRatio") or {}
+            images.append((link, dims.get("width"), dims.get("height"), blob.get("size")))
+        return tuple(images) if len(images) == len(record["images"]) == len(view["images"]) else ()
+
+    files = _cached_lookup(api, fetch, cached_only)
+    exact = [f for f in files if size and f[3] == size]
+    if len(exact) == 1:
+        return exact[0][0]
+    if len(files) > 1:
+        files = [f for f in files if w and h and f[1:3] == (w,h)]
+    return files[0][0] if len(files) == 1 else None
+
+
+def source_copy(source, ext, w, h, *, cached_only=False, size=None):
     """An identifiable source rendition may differ from the archived bytes."""
     if not source:
         return None
@@ -436,6 +504,11 @@ def source_copy(source, ext, w, h, *, cached_only=False):
                 return ref[0], files[0][0]
             return None
     page = public_page(source)
+    if (page and page[0].startswith("https://bsky.app/") and
+            _format(ext) in ("jpg","png","gif","webp")):
+        image = bluesky_file(page, w, h, size, cached_only=cached_only)
+        if image:
+            return "Bluesky", image
     if page and ".fanbox.cc/" in page[0]:
         files = matching_files(fanbox_files(page, cached_only=cached_only), ext, w, h)
         if len(files) == 1:
@@ -514,11 +587,10 @@ def _x_items(m):
     return tuple(item[0] for item in _x_attachments(m))
 
 
-def x_display(source, ext, w, h, *, cached_only=False):
-    """A public rendition for display only. Never guess between similar images."""
+def x_candidates(source, ext, *, cached_only=False):
     m = _X_STATUS.match(source.strip())
     if not m:
-        return None
+        return []
     items = _x_attachments(m, cached_only)
     if m["index"]:
         i = int(m["index"]) - 1
@@ -543,6 +615,12 @@ def x_display(source, ext, w, h, *, cached_only=False):
             url = next(_source_urls(url, fmt))
             poster = url.replace("name=orig", "name=small")
         candidates.append((url, poster, width, height))
+    return candidates
+
+
+def x_display(source, ext, w, h, *, cached_only=False):
+    """A public rendition for display only. Never guess between similar images."""
+    candidates = x_candidates(source, ext, cached_only=cached_only)
     if len(candidates) > 1:
         candidates = [c for c in candidates if w and h and c[2:] == (w, h)]
     if len(candidates) == 1:
@@ -642,6 +720,8 @@ def recover_source_media(post):
             if page and (len(files) != 1 or ext == "mp4"):
                 page_images(page)  # Cover for ambiguous albums or a video poster.
         elif page:
+            if page[0].startswith("https://bsky.app/") and bluesky_file(page, post.get("width"), post.get("height"), size):
+                return None  # CDN renditions can be transcoded. Display only.
             images = page_images(page)
             if not page[2]:
                 return None

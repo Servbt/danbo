@@ -446,6 +446,62 @@ class SourceMediaTest(unittest.TestCase):
             self.assertEqual(upstream.call_args.args[0].get_header("Referer"), "https://www.fanbox.cc/")
         self.assertIsNone(mc.local_path(1,"original"))
 
+    def test_mislabeled_fantia_cover_is_validated_and_served_as_jpeg(self):
+        self.con.execute("UPDATE posts SET source='https://fantia.jp/posts/123'")
+        html = b'<meta property="og:image" content="https://c.fantia.jp/uploads/post/file/123/ogp.png">'
+        jpg = b"\xff\xd8\xff\xda"+b"fixture"+b"\xff\xd9"
+        with patch("urllib.request.build_opener") as opener:
+            opener.return_value.open.side_effect = [public_response(html),public_response(jpg,"image/png")]
+            code,headers,data = self.get("/img?id=1&c=thumb720&u=public-preview")
+            self.assertEqual((code,headers["Content-Type"],data),(200,"image/jpeg",jpg))
+            self.assertIsNone(mc.local_path(1,"original"))
+
+    def test_bluesky_matches_fullsize_by_blob_size_and_checks_author(self):
+        did = "did:plc:test"
+        src = "https://bsky.app/profile/"+did+"/post/key"
+        urls = ["https://cdn.bsky.app/img/feed_fullsize/plain/"+did+"/baf"+str(i) for i in range(2)]
+        images = [dict(fullsize=url,aspectRatio=dict(width=1,height=1)) for url in urls]
+        blobs = [dict(image={"ref":{"$link":"baf"+str(i)},"size":n}) for i,n in enumerate([123,456])]
+        post = dict(author=dict(did=did,handle="artist.test"),uri="at://"+did+"/app.bsky.feed.post/key",
+                    embed={"$type":"app.bsky.embed.images#view","images":images},record=dict(embed=dict(images=blobs)))
+        def response():
+            return public_response(json.dumps(dict(thread=dict(post=post))).encode(),"application/json")
+        with patch("urllib.request.build_opener") as opener:
+            upstream = opener.return_value.open
+            upstream.return_value = response()
+            self.assertEqual(crawl.source_copy(src,"jpg",1,1,size=456),("Bluesky",urls[1]))
+            self.assertIsNone(crawl.source_copy(src,"jpg",1,1))
+            upstream.assert_called_once()
+            upstream.return_value = response()
+            self.assertIsNone(crawl.source_copy(src.replace(did,"other.test"),"jpg",1,1,size=456))
+            crawl._page_cache.clear()
+            images[1]["fullsize"] = "https://example.org/baf1"
+            upstream.return_value = response()
+            self.assertIsNone(crawl.source_copy(src,"jpg",1,1,size=456))
+
+    def test_torot_public_cover_requires_matching_post(self):
+        src = "https://torot.net/log/123"
+        url = "https://torot.net/images/thumb_l_image_123_2.jpg"
+        html = ('<meta property="og:image" content="'+url+'">').encode()
+        with patch("urllib.request.build_opener") as opener:
+            opener.return_value.open.side_effect = [public_response(html),public_response(html)]
+            self.assertTrue(crawl.supported_source(src))
+            self.assertFalse(crawl.supported_source("https://torot.net/account"))
+            self.assertIsNone(crawl.recover_source_media(dict(source=src,resolve_page=True,file_ext="jpg",file_size=10)))
+            self.assertEqual(crawl.public_preview(src),url)
+            self.assertIsNone(crawl.public_preview("https://torot.net/log/124"))
+            self.fetch.assert_not_called()
+
+    def test_yande_post_id_and_archive_size(self):
+        src = "https://yande.re/post/show/123"
+        url = "https://files.yande.re/image/"+"a"*32+"/yande.re%20123%20test.gif"
+        data = [dict(id=123,status="active",file_url=url,file_size=len(GIF))]
+        with patch("urllib.request.build_opener") as opener:
+            for pid in (123,124):
+                opener.return_value.open.return_value = public_response(json.dumps(data).encode(),"application/json")
+                self.assertEqual(crawl.source_copy(src.replace("123",str(pid)),"gif",1,1),
+                                 ("Yande.re",url) if pid==123 else None)
+
     def test_fantia_cover_only_is_never_the_original(self):
         src = "https://fantia.jp/posts/123"
         self.con.execute("UPDATE posts SET source=?", (src,))

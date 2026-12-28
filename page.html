@@ -2451,6 +2451,25 @@ function showRecovery({data,failed,post}){
   return;
  }
  box.textContent=data.message||'Original unavailable.';
+ if(post.unsupported_source && postUnavailable(post)){
+  const src=(post.source||'').trim();
+  if(!/^https?:\/\/[^\s/]+/i.test(src)){
+   box.textContent='The source is a note or an unrecognized address.';
+   const note=document.createElement('small');
+   note.textContent=src;
+   box.append(note);
+  }else{
+   box.textContent='The gallery can’t fetch media from this address.';
+   if(post.source_safe && /^https?:\/\/[a-z0-9.-]+(?:\/|$)/i.test(src)){
+    const link=document.createElement('a');
+    link.href=src;
+    link.target='_blank';
+    link.rel='noopener noreferrer';
+    link.textContent='Open source on '+post.source_host+' ↗';
+    box.append(link);
+   }
+  }
+ }
  const historyNote={
   metadata:'The backup contains post details only.',
   hash:'The backup contains a file hash.',

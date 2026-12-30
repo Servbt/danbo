@@ -656,6 +656,18 @@ def _cover_table():
             "CREATE TABLE IF NOT EXISTS follow_cover("
             " name TEXT PRIMARY KEY, thumb TEXT, updated INTEGER)")
 
+def newest_with_tag(con, name):
+    """Newest post carrying a tag, as (md5, ext, w, h), or None.
+
+    The text index is read first, newest match first. Asking it once per post
+    instead walked all 12.8M posts for a tag with no matches, and that one read
+    kept the write-ahead log from draining until the daily sync was refused.
+    """
+    return con.execute(
+        "SELECT p.md5, p.ext, p.w, p.h FROM posts_fts f CROSS JOIN posts p ON p.id=f.rowid "
+        "WHERE posts_fts MATCH ? ORDER BY f.rowid DESC LIMIT 1", (f'"{name}"',)).fetchone()
+
+
 def _cover_worker():
     """Warm missing covers one at a time, never blocking a request."""
     while True:
@@ -719,12 +731,7 @@ def _cover_worker():
                     pick = random.choice(favs)
                     thumb = (S.urls(pick[1], pick[2], pick[3], pick[4]) or {}).get("thumb360", "")
                 if not thumb:
-                    row = con.execute(
-                        "SELECT md5, ext, w, h FROM posts p WHERE "
-                        "EXISTS(SELECT 1 FROM posts_fts f WHERE f.rowid=p.id "
-                        "       AND posts_fts MATCH ?) "
-                        "ORDER BY p.id DESC LIMIT 1",
-                        (f'"{name}"',)).fetchone()
+                    row = newest_with_tag(con, name)
                     if row:
                         thumb = (S.urls(row[0], row[1], row[2], row[3]) or {}).get("thumb360", "")
                 con.execute(
